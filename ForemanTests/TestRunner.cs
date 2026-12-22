@@ -1461,13 +1461,15 @@ namespace ForemanTests
                 True(dev.Inputs[1].StartsWith("[EKSİK KOD BLOĞU]\nYanıtında ```csharp kod bloğu eksik; mutlaka hem ```csharp hem de ```sql kod bloğu üret."), "C# uyarısı");
                 Eq(GateStatus.Pass, p.FinalDecision.Status, "nihai PASS");
             });
-            T("SR-4: kısmi taramanın BAŞKA nedeni (kapanmamış kod çiti) => eski davranış: 1. denemede ERROR, 2. deneme yok", () =>
+            T("SR-4: kapanmamış kod çiti (gerçek günlük #8 sonrası yeni davranış): çit onarılır, eksik SQL için 1. deneme ERROR kaydedilir ve döngü BİTMEZ, 2. denemeye geçilir; son denemede yine ERROR (SR-5)", () =>
             {
                 var dev = new FakeAgent("```csharp\n" + BvCs, BvOut(BvCs, BvSql));
                 PipelineResult p = QualityPipeline.RunQualityLoopAsync(dev, new FakeAgent("x"), new FakeAgent("KARAR: PASS"), "plan", 2, buildValidator: BuildValidator.Validate).GetAwaiter().GetResult();
-                Eq(1, p.AttemptsUsed, "tek deneme");
-                Eq(1, dev.Calls, "Developer bir kez");
-                Eq(GateStatus.Error, p.FinalDecision.Status, "ERROR");
+                Eq(2, p.AttemptsUsed, "iki deneme");
+                Eq(2, dev.Calls, "Developer iki kez");
+                Eq(GateStatus.Error, p.Attempts[0].Gate!.Status, "1. deneme ERROR");
+                True(p.Attempts[0].FenceRepairNote.Length > 0, "çit onarım notu");
+                True(dev.Inputs[1].Contains("[EKSİK KOD BLOĞU]"), "eksik blok uyarısı");
             });
             T("SR-5: deneme hakkı yoksa (maxAttempts=1) eksik SQL => eski davranış: ERROR, yeniden deneme yok", () =>
             {
@@ -1758,7 +1760,9 @@ namespace ForemanTests
             T("SD-1: Foreman/Planner prompt'u görevde istenmeyen varlık/özellik eklemeyi yasaklar; 'gizli anahtar' örneği yok (iki gerçek çalıştırmada AnahtarCifti buradan türedi)", () =>
             {
                 string fo = rawPrompt("ForemanAgent"), pl = rawPrompt("PlannerAgent");
-                True(!fo.Contains("gizli anahtar") && fo.Contains("KAPSAM: Kullanıcı görevinde istenmeyen varlık veya özellik EKLEME") && fo.Contains("sayıyı doldurmak için varlık ekleme"), "Foreman");
+                True(!fo.Contains("gizli anahtar") && fo.Contains("KAPSAM KURALI: Kullanıcı görevinde açıkça geçmeyen hiçbir varlık, işlem veya ek özellik EKLEME") && fo.Contains("sayıyı doldurmak için varlık ekleme"), "Foreman");
+                // Gerçek günlük (22.12.2026): talimattaki "(ör. bildirim, rol yönetimi, raporlama)" örneği çıktıya KAPSAM satırı olarak kopyalandı
+                True(!fo.Contains("rol yönetimi") && !fo.Contains("bildirim") && !fo.Contains("raporlama"), "Foreman talimatında kopyalanabilecek özellik örneği yok");
                 True(pl.Contains("KAPSAM: Yalnızca [KULLANICI GÖREVİ]'nde istenen varlık ve işlemleri planla") && pl.Contains("plana ALMA"), "Planner");
                 True(fo.Contains("KOD YAZMA:") && pl.Contains("VERİ SÖZLEŞMESİ") && pl.Contains("SifreHash string ve SifreSalt string"), "önceki kurallar korunur");
             });
@@ -1838,7 +1842,7 @@ namespace ForemanTests
                      rev.Contains("Raporda [SAST ONAYI] varsa ve maddelerin hepsi yalnızca olumlu değerlendirme") && rev.Contains("başında [CWE-XXX] olsa bile") &&
                      rev.Contains("TEK satır") && rev.Contains("\"KARAR: PASS\" veya \"KARAR: FAIL\""), "Reviewer");
                 True(dev.Contains("TUTAR KURALI: Tutar/miktar/adet alan her metot, değer <= 0 ise istisna fırlatsın") &&
-                     dev.Contains("OTURUM KURALI") && dev.Contains("e-posta/ID parametresinden DEĞİL, GirisYap'ın başarılı girişte ürettiği oturum anahtarından"), "Developer");
+                     dev.Contains("OTURUM KURALI") && dev.Contains("İşlemi yapan kullanıcı HER ZAMAN oturumdan gelen kullaniciId'dir; e-posta, kullanıcı ID'si veya kaynak hesap"), "Developer");
                 True(dev.Contains("ZORUNLU ŞABLON") && dev.Contains("Rfc2898DeriveBytes.Pbkdf2") && dev.Contains("TEK BLOK KURALI"), "önceki Developer kuralları korunur");
             });
             T("SE-2: GERÇEK günlük #3'ün 'temiz' 2. deneme kodu ÇALIŞTIRILDI: e-postayı bilen kurbandan para çeker (IDOR) ve negatif tutarla para alır → Reviewer FAIL'i doğruydu (SAST/derleme bunu göremez)", () =>
@@ -1886,6 +1890,406 @@ namespace ForemanTests
                     new FakeAgent("KARAR: FAIL", "KARAR: PASS"), ScPlan, 2, buildValidator: BuildValidator.Validate).GetAwaiter().GetResult();
                 Eq(GateStatus.Pass, p.FinalDecision.Status, string.Join(" | ", p.FinalDecision.Reasons));
                 True(dev.Inputs[1].Contains(QualityPipeline.AuthorizationFixGuidance) && dev.Inputs[1].Contains(QualityPipeline.NarrowFixAfterReview), "2. denemeye yetkilendirme yönergesi ve dar düzeltme gitti");
+            });
+
+            // ---- Çalıştırma #4 (22.12.2026, qwen3.5-9b, Thinking kapalı): kapsam sızıntısı, bulgu gürültüsü, oturum anahtarı ----
+            string run4Input = "[KULLANICI GÖREVİ]\n" + RealModelFixtures.Run4Task + "\n\n[PLAN]\n" + RealModelFixtures.Run4Planner;
+            T("SF-1: GERÇEK Foreman çıktısı: talimattan kopyalanan 'KAPSAM: Rol yönetimi, Bildirim, Raporlama' satırı Planner'a gitmez; dört etiketli satır korunur; görev 'rol' isterse rol öğesi kalır", () =>
+            {
+                string f = ScopeGuard.FilterForeman(RealModelFixtures.Run4Task, RealModelFixtures.Run4Foreman);
+                True(!f.Contains("KAPSAM") && !f.Contains("Rol yönetimi"), "KAPSAM satırı çıkarıldı");
+                True(f.Contains("ALAN: Dijital Cüzdan") && f.Contains("VARLIKLAR: Kullanıcı, Bakiye, İşlemKaydı") &&
+                     f.Contains("İŞLEMLER: Kayıt, Giriş, BakiyeSorgula, ParaTransferi") && f.Contains("GÜVENLİK: Parola saklama, Yetkisiz işlem engelleme"), "dört satır aynen");
+                string withRole = "ALAN: Banka\nVARLIKLAR: Kullanıcı, Rol, Hesap\nİŞLEMLER: Giriş, Rol atama, Raporlama";
+                Eq("ALAN: Banka\nVARLIKLAR: Kullanıcı, Hesap\nİŞLEMLER: Giriş", ScopeGuard.FilterForeman("Banka hesabı ve giriş", withRole), "istenmeyen öğeler çıkar");
+                Eq(withRole, ScopeGuard.FilterForeman("Rol tabanlı yetkilendirme ve raporlama içeren banka sistemi", withRole), "görev isterse aynen");
+                Eq("serbest metin", ScopeGuard.FilterForeman("x", "serbest metin"), "etiketsiz yanıt değişmez");
+            });
+            T("SF-2: GERÇEK Planner çıktısı: Rol varlığı, 'Rol tabanlı yetkilendirme' görevi ve Rol anan KAPSAM satırı çıkar; 'kontrol' sözcüğü (bakiye tutarlılığını kontrol et) korunur; numaralar yeniden sıralanır", () =>
+            {
+                string f = ScopeGuard.FilterPlan(RealModelFixtures.Run4Task, RealModelFixtures.Run4Planner);
+                True(!f.Contains("Rol: Id int") && !f.Contains("Rol tabanlı") && !f.Contains("KAPSAM:"), "Rol çıkarıldı: " + f);
+                True(f.Contains("Kullanıcı: Id int, Ad string, Email string, SifreHash string") && f.Contains("Bakiye: Id int") && f.Contains("İşlemKaydı: Id int"), "diğer varlıklar korunur");
+                True(f.Contains("4. Para transferi işleminde bakiye tutarlılığını kontrol et") && f.Contains("5. İşlem kayıtlarını") && !f.Contains("6."), "görevler yeniden numaralandı");
+                True(f.Contains("NOT: Kullanıcı görevinde istenmediği için plandan çıkarıldı: Rol yönetimi"), "Developer'a not");
+                Eq(RealModelFixtures.Run4Planner, ScopeGuard.FilterPlan("Rol yönetimli dijital cüzdan", RealModelFixtures.Run4Planner), "görev rol isterse plan AYNEN");
+                string fieldOnly = "VERİ SÖZLEŞMESİ: Kullanici: Id int, Ad string, RolId int\nGÖREVLER: 1. Kayıt yap.";
+                True(!ScopeGuard.FilterPlan("Kayıt sistemi", fieldOnly).Contains("RolId"), "RolId alanı çıkar");
+                Eq("VERİ SÖZLEŞMESİ: Kullanici: Id int\nGÖREVLER: 1. Kayıt yap.", ScopeGuard.FilterPlan("Kayıt sistemi", "VERİ SÖZLEŞMESİ: Kullanici: Id int\nGÖREVLER: 1. Kayıt yap."), "değişiklik yoksa metin aynen");
+                string paren = "VERİ SÖZLEŞMESİ:\n- Kullanici(Id, KullaniciAdi, SifreHash, RolId)\n- Hesap(Id, KullaniciId, Bakiye)\n- Rol(Id, Ad)\nGÖREVLER:\n1. Havale\n2. Rol atama";
+                Eq("VERİ SÖZLEŞMESİ: Kullanici(Id, KullaniciAdi, SifreHash); Hesap(Id, KullaniciId, Bakiye)\nGÖREVLER: 1. Havale\n" +
+                   "NOT: Kullanıcı görevinde istenmediği için plandan çıkarıldı: Rol yönetimi. Bunlar için sınıf, metot, alan veya tablo yazma.",
+                   ScopeGuard.FilterPlan("Banka sistemi", paren), "madde/parantez biçimi: yalnızca Rol çıkar, diğer varlıklar birleşmez");
+                Eq("Banka giriş", ScopeGuard.ExtractUserTask("[KULLANICI GÖREVİ]\nBanka giriş\n\n[FOREMAN ANALİZİ]\nALAN: x"), "görev metni ayrıştırılır");
+            });
+            T("SF-3: GERÇEK Security raporu #4 (deneme 1): kodda çalıştırılan SQL yokken CWE-89 ve kapsam dışı CWE-209 düşer; Giris anahtar döndürmediği için yetkilendirme KANITLANAMAZ → CWE-285 ve kimlik doğrulama satırı Reviewer'a gider", () =>
+            {
+                var r = SecurityFindingFilter.Apply(RealModelFixtures.Run4Attempt1Security, RealModelFixtures.Run4Attempt1Developer, StaticVulnerabilityScanner.Scan(RealModelFixtures.Run4Attempt1Developer));
+                string[] cwe = r.Text.Split('\n').Where(l => l.StartsWith("[CWE-")).ToArray();
+                Eq(2, cwe.Length, "CWE-285 ve kimlik doğrulama satırı kalır: " + r.Text);
+                True(cwe[0].StartsWith("[CWE-285]") && cwe[1].StartsWith("[CWE-798] Zayıf Kimlik Doğrulama"), "kalanlar");
+                True(!r.AuthProven && r.AuthDetail.Contains("Giris"), "yetkilendirme kanıtı yok: " + r.AuthDetail);
+                True(r.Changes.Any(c => c.StartsWith("CWE-89 düştü (kodda çalıştırılan SQL yok)")) && r.Changes.Any(c => c.StartsWith("CWE-209 düştü (prototip kapsamı dışında)")), string.Join("; ", r.Changes));
+                True(!r.Text.Contains("[ÖNERİ]") && !r.Text.Contains(SecurityFindingFilter.NoFindingLine), "öneri Reviewer'a gitmez; bulgu kaldığı için 'bulgu yok' satırı yok");
+                var keep798 = SecurityFindingFilter.Apply("[CWE-798] Giris - CVSS 8.8 - sabit parola", "```csharp\nclass A { bool G(string sifre) { return sifre == \"admin123\"; } }\n```", null);
+                True(keep798.Text.StartsWith("[CWE-798]"), "kodda sabit parola varsa CWE-798 kalır");
+                var keep89 = SecurityFindingFilter.Apply("[CWE-89] Repo - CVSS 9.8", "```csharp\nclass A { void Q(string x) { var c = new SqlCommand(\"SELECT * FROM U WHERE A='\" + x + \"'\"); c.ExecuteNonQuery(); } }\n```", null);
+                True(keep89.Text.StartsWith("[CWE-89]"), "çalıştırılan SQL varsa CWE-89 kalır");
+                Eq("SAST temiz, ek bulgu yok.", SecurityFindingFilter.Apply("SAST temiz, ek bulgu yok.", "x", null).Text, "bulgu düşmeyen rapor AYNEN kalır");
+            });
+            T("SF-4: GERÇEK 1. deneme kodu → 2. deneme girdisi [KAPSAM DIŞI KOD] ile Rol (sınıf), RolKontrol (metot) adlarını ve SİL talimatını içerir; görev rol isterse eklenmez", () =>
+            {
+                var rec = new AttemptRecord { DeveloperOutput = RealModelFixtures.Run4Attempt1Developer, SecurityReport = RealModelFixtures.Run4Attempt1Security,
+                    BuildValidation = BuildValidator.Validate(RealModelFixtures.Run4Attempt1Developer) };
+                string ctx = QualityPipeline.BuildRetryContext(rec, run4Input);
+                True(ctx.Contains(QualityPipeline.UnrequestedScopePrefix) && ctx.Contains("Rol (sınıf)") && ctx.Contains("RolKontrol (metot)") && ctx.Contains("TAMAMEN SİL"), ctx.Length.ToString());
+                True(!ctx.Contains("Kullanici (sınıf)") && !ctx.Contains("BakiyeSorgula (metot)"), "istenen öğeler listelenmez");
+                string ctxRole = QualityPipeline.BuildRetryContext(rec, "[KULLANICI GÖREVİ]\nRol tabanlı yetkili cüzdan\n\n[PLAN]\nx");
+                True(!ctxRole.Contains(QualityPipeline.UnrequestedScopePrefix), "görev rol isterse kapsam uyarısı yok");
+            });
+            T("SF-5: GERÇEK 1. deneme kodu ÇALIŞTIRILDI: Giris oturum anahtarını DÖNDÜRMÜYOR → BakiyeSorgula/ParaTransferi kullanılamaz; Developer talimatında GİRİŞ KURALI ve YARIM KOD YASAĞI var", () =>
+            {
+                Eq(BuildValidationStatus.Passed, BuildValidator.Validate(RealModelFixtures.Run4Attempt1Developer).Status, "kod derleniyordu");
+                Type t = compileWallet(RealModelFixtures.Run4Attempt1Developer).GetType("DijitalCuzdanSistemi")!;
+                Type ret = t.GetMethod("Giris")!.ReturnType;
+                True(ret != typeof(string) && ret.GetFields().All(f => f.FieldType != typeof(Guid)), "Giris anahtar döndürmüyor: " + ret);
+                string dev = rawPrompt("DeveloperAgent");
+                True(dev.Contains("GirisYap kullanıcı ID'sini değil oturum anahtarını döndürür") && dev.Contains("return anahtar;") && dev.Contains("YARIM KOD YASAĞI"), "Developer kuralları");
+            });
+            T("SF-6: ELLE YAZILMIŞ kapsamı düzeltilmiş hedef: gerçek SAST engelsiz, gerçek BuildValidator 0 hata; Giris anahtar döndürür; IDOR ve negatif tutar ÇALIŞMAZ; kapsam uyarısı üretmez", () =>
+            {
+                string code = RealModelFixtures.WalletRun4ScopeFixedHandWritten;
+                True(!StaticVulnerabilityScanner.Scan(code).BlockingFindings.Any(), "SAST");
+                Eq(BuildValidationStatus.Passed, BuildValidator.Validate(code).Status, "derlenir");
+                Eq(0, ScopeGuard.UnrequestedIdentifiers(RealModelFixtures.Run4Task, CodeFenceParser.Parse(code).JoinKind("csharp")).Count, "kapsam dışı öğe yok");
+                Type t = compileWallet(code).GetType("DijitalCuzdanSistemi")!;
+                object s = Activator.CreateInstance(t)!;
+                Func<string, object?[], object?> call = (n, a) => t.GetMethod(n)!.Invoke(s, a);
+                Func<Action, string> threw = a => { try { a(); return "(hata yok)"; } catch (System.Reflection.TargetInvocationException e) { return e.InnerException!.Message; } };
+                int a1 = (int)call("Kayit", new object?[] { "Saldirgan", "a@x.com", "parolaA1" })!;
+                int k1 = (int)call("Kayit", new object?[] { "Kurban", "k@x.com", "parolaK1" })!;
+                string? kurban = (string?)call("Giris", new object?[] { "k@x.com", "parolaK1" });
+                string? sald = (string?)call("Giris", new object?[] { "a@x.com", "parolaA1" });
+                True(kurban != null && sald != null && kurban != sald, "Giris anahtar döndürür");
+                Eq(null, (string?)call("Giris", new object?[] { "k@x.com", "yanlis" }), "yanlış parola null");
+                Eq("Transfer tutarı sıfırdan büyük olmalı.", threw(() => call("ParaTransferi", new object?[] { sald, k1, -500m })), "negatif tutar reddedilir");
+                Eq("Geçersiz oturum.", threw(() => call("ParaTransferi", new object?[] { "k@x.com", a1, 300m })), "e-posta ile kurban adına işlem yapılamaz");
+                Eq(0m, (decimal)call("BakiyeSorgula", new object?[] { sald! })!, "bakiye değişmedi");
+            });
+            T("SF-7: kalite döngüsü (gerçek #4 1. deneme çıktıları + elle yazılmış hedef): Reviewer'a giden raporda yalnızca kanıtlanamayan yetkilendirme bulguları kalır, 2. denemeye [KAPSAM DIŞI KOD] gider; hedef kodla Reviewer PASS → PASS", () =>
+            {
+                var dev = new FakeAgent(RealModelFixtures.Run4Attempt1Developer, RealModelFixtures.WalletRun4ScopeFixedHandWritten);
+                var sec = new FakeAgent(RealModelFixtures.Run4Attempt1Security, "[SAST ONAYI] SAST temiz; PBKDF2 ve FixedTimeEquals doğru kullanılmış.");
+                var rev = new FakeAgent("KARAR: FAIL", "KARAR: PASS");
+                PipelineResult p = QualityPipeline.RunQualityLoopAsync(dev, sec, rev, run4Input, 2, buildValidator: BuildValidator.Validate).GetAwaiter().GetResult();
+                Eq(GateStatus.Pass, p.FinalDecision.Status, string.Join(" | ", p.FinalDecision.Reasons));
+                True(rev.Inputs[0].Split('\n').Count(l => l.StartsWith("[CWE-")) == 2 && rev.Inputs[0].Contains("[CWE-285]") && !rev.Inputs[0].Contains("[CWE-89]"), "Reviewer girdisi süzüldü");
+                True(p.Attempts[0].SecurityFilterNote.Contains("CWE-89 düştü") && p.Attempts[0].SecurityReportOriginal.Contains("[CWE-89]"), "denetim notu + özgün rapor");
+                True(dev.Inputs[1].Contains(QualityPipeline.UnrequestedScopePrefix) && dev.Inputs[1].Contains("RolKontrol (metot)"), "2. deneme kapsam talimatı");
+                string dir = TempDir();
+                PublishResult pub = QualityPipeline.PublishIfApproved(p, dir);
+                True(pub.Written, "PASS → yazıldı");
+                FileGenerator.SaveAuditReport(RealModelFixtures.Run4Task, p, pub, dir);
+                True(File.ReadAllText(Path.Combine(dir, "Security_Audit_Report.md")).Contains("Bulgu süzgeci: CWE-89 düştü"), "denetim raporunda süzgeç notu");
+            });
+            T("SF-8: <think> ayıklama ve görev başına hafıza: düşünme bölümleri yanıttan çıkar; BeginTask sonrası önceki görevin kayıtları modele gitmez (History tam kalır)", () =>
+            {
+                Eq("KARAR: PASS", ThinkFilter.Strip("<think>uzun düşünce\nsatır</think>\nKARAR: PASS"), "kapalı blok");
+                Eq("KARAR: PASS", ThinkFilter.Strip("düşünce kalıntısı</think>KARAR: PASS"), "yalnızca kapanış etiketi");
+                Eq("ALAN: x", ThinkFilter.Strip("ALAN: x\n<think>yarım kalan"), "kapanmamış blok");
+                Eq(string.Empty, ThinkFilter.Strip("<think>yalnızca düşünce</think>"), "yalnızca düşünce → boş");
+                Eq("düz yanıt", ThinkFilter.Strip("düz yanıt"), "etiketsiz aynen");
+                True(LocalAiClient.SlowModelHint.Contains("Enable Thinking") && LocalAiClient.SlowModelHint.Contains("Parallel 1"), "zaman aşımı ipucu");
+                int before = ProjectMemory.History.Count;
+                ProjectMemory.AddLog("[Security] ESKİ GÖREV RolKontrol CWE-285");
+                ProjectMemory.BeginTask();
+                True(!ProjectMemory.GetContext().Contains("ESKİ GÖREV"), "önceki görev bağlama girmez");
+                ProjectMemory.AddLog("[Foreman] YENİ GÖREV analizi");
+                True(ProjectMemory.GetContext().Contains("YENİ GÖREV") && !ProjectMemory.GetContext().Contains("ESKİ GÖREV"), "yalnızca bu görev");
+                True(ProjectMemory.History.Count == before + 2, "History tam");
+                ProjectMemory.History.Clear();
+                ProjectMemory.BeginTask();
+            });
+
+            // ---- Çalıştırma #5 (22.12.2026, çekirdek 8b830f5a): Security gürültüsü + hiç doldurulmayan hesap listesi ----
+            T("SF-9: AuthProof (deterministik yetkilendirme kanıtı): gerçek #5 kodu KANITLANIR; gerçek #4 (Giris anahtar döndürmüyor) ve gerçek #3 (IDOR) kodu KANITLANAMAZ; kaynak kimlik karşılaştırması veya oturum doğrulaması silinirse kanıt düşer", () =>
+            {
+                True(CodeProofs.AuthProof(CodeFenceParser.Parse(RealModelFixtures.Run5Attempt2Developer).JoinKind("csharp"), out string d5) &&
+                     d5.Contains("BakiyeSorgula") && d5.Contains("ParaTransferEt"), "#5: " + d5);
+                True(!CodeProofs.AuthProof(CodeFenceParser.Parse(RealModelFixtures.Run4Attempt1Developer).JoinKind("csharp"), out string d4), "#4: " + d4);
+                True(!CodeProofs.AuthProof(CodeFenceParser.Parse(RealModelFixtures.WalletRun3Attempt2Developer).JoinKind("csharp"), out string d3), "#3 IDOR: " + d3);
+                True(CodeProofs.AuthProof(CodeFenceParser.Parse(RealModelFixtures.WalletRun4ScopeFixedHandWritten).JoinKind("csharp"), out _), "elle yazılmış #4 hedefi");
+                string c5 = CodeFenceParser.Parse(RealModelFixtures.Run5Attempt2Developer).JoinKind("csharp");
+                string noTie = c5.Replace("if (kaynakKullaniciId != kaynakKullaniciIdIceride)\n            throw new UnauthorizedAccessException(\"Yetkisiz işlem denemesi.\");", "");
+                bool okT = CodeProofs.AuthProof(noTie, out string dt); True(noTie != c5 && !okT && dt.Contains("kaynakKullaniciId"), "kaynak karşılaştırması silinince: " + dt);
+                string noCheck = c5.Replace("if (!_oturumAnahtarlari.ContainsKey(oturumAnahtari))\n            throw new UnauthorizedAccessException(\"Geçersiz oturum.\");\n\n        int kullaniciId", "        int kullaniciId");
+                bool okC = CodeProofs.AuthProof(noCheck, out string dc); True(noCheck != c5 && !okC && dc.Contains("BakiyeSorgula"), "oturum doğrulaması silinince: " + dc);
+                True(CodeProofs.AmountProof(c5) && !CodeProofs.AmountProof(c5.Replace("if (tutar <= 0)", "if (tutar == 0)")), "AmountProof");
+            });
+            T("SF-10: GERÇEK Security raporları #5 (deneme 1 ve 2): yetkilendirme kanıtlı kodda CWE-287 ve IDOR iddiası, zayıf kripto yokken CWE-327, sabit sır yokken CWE-798 düşer; Reviewer'a yalnızca [SAST ONAYI] + 'açık bulgu kalmadı' gider", () =>
+            {
+                foreach (var (rep, dev) in new[] { (RealModelFixtures.Run5Attempt1Security, RealModelFixtures.Run5Attempt1Developer), (RealModelFixtures.Run5Attempt2Security, RealModelFixtures.Run5Attempt2Developer) })
+                {
+                    var r = SecurityFindingFilter.Apply(rep, dev, StaticVulnerabilityScanner.Scan(dev));
+                    True(r.AuthProven && r.AmountProven, "kanıtlar");
+                    string[] lines = r.Text.Split('\n');
+                    Eq(2, lines.Length, "yalnızca iki satır: " + r.Text);
+                    True(lines[0].StartsWith("[SAST ONAYI") && lines[1] == SecurityFindingFilter.NoFindingLine, r.Text);
+                    True(r.Changes.Any(c => c.StartsWith("CWE-287 düştü (yetkilendirme kodla kanıtlandı")) && r.Changes.Any(c => c.StartsWith("CWE-327 düştü (kodda zayıf kriptografi")), string.Join("; ", r.Changes));
+                }
+                string reviewer = rawPrompt("ReviewerAgent");
+                True(reviewer.Contains("[DETERMİNİSTİK DOĞRULAMA] satırı bir açık değildir"), "Reviewer talimatı");
+            });
+            T("SF-11: BV301 — GERÇEK #5 kodunda _hesapListesi okunuyor ama hiç doldurulmuyor (KayitOl hesap açmıyor) → derleme kapısı FAIL, 2. denemeye satır + ipucu gider; elle düzeltilmiş hedefte BV301 yok", () =>
+            {
+                BuildValidationResult b = BuildValidator.Validate(RealModelFixtures.Run5Attempt1Developer);
+                Eq(BuildValidationStatus.Failed, b.Status, "FAIL");
+                BuildDiagnostic d = b.Errors.Single();
+                True(d.Code == "BV301" && d.Message.Contains("_hesapListesi") && d.File == "Generated_Library.cs", d.Code + " " + d.Message);
+                True(QualityPipeline.BuildErrorHints(b).Contains(QualityPipeline.NeverPopulatedHint), "ipucu");
+                True(QualityPipeline.ErrorLinesText(b, RealModelFixtures.Run5Attempt1Developer).Contains("_hesapListesi = new()"), "hatalı satır");
+                Eq(BuildValidationStatus.Passed, BuildValidator.Validate(RealModelFixtures.WalletRun5HesapFixHandWritten).Status, "hedef derlenir");
+                string seeded = "```csharp\nusing System.Collections.Generic;\npublic class A { private readonly List<int> _x = new() { 1 }; public int F() => _x[0]; }\n```\n```sql\nCREATE TABLE A (Id INT);\n```";
+                True(!BuildValidator.Validate(seeded).Errors.Any(e => e.Code == "BV301"), "başlatıcıyla doldurulan koleksiyon BV301 değildir");
+            });
+            T("SF-12: kalite döngüsü (gerçek #5 çıktıları + elle düzeltilmiş hedef): 1. deneme [B1]/BV301 ile FAIL, Security/Reviewer çağrılmaz; 2. denemede gerçek #5 Security raporu süzülür, Reviewer yalnızca SAST onayı + 'açık bulgu kalmadı' görür; PASS ve dosyalar yazılır", () =>
+            {
+                string input = "[KULLANICI GÖREVİ]\n" + RealModelFixtures.Run4Task + "\n\n[PLAN]\n" + RealModelFixtures.Run5Planner;
+                var dev = new FakeAgent(RealModelFixtures.Run5Attempt1Developer, RealModelFixtures.WalletRun5HesapFixHandWritten);
+                var sec = new FakeAgent(RealModelFixtures.Run5Attempt2Security);
+                var rev = new FakeAgent("KARAR: PASS");
+                PipelineResult p = QualityPipeline.RunQualityLoopAsync(dev, sec, rev, input, 2, buildValidator: BuildValidator.Validate).GetAwaiter().GetResult();
+                Eq(GateStatus.Pass, p.FinalDecision.Status, string.Join(" | ", p.FinalDecision.Reasons));
+                Eq(1, sec.Calls, "Security yalnızca 2. denemede");
+                True(p.Attempts[0].Gate!.Reasons.Any(x => x.Contains("[B1]")), "1. deneme B1");
+                True(dev.Inputs[1].Contains("BV301") && dev.Inputs[1].Contains(QualityPipeline.NeverPopulatedHint), "2. deneme BV301 ipucu");
+                True(rev.Inputs[0].Contains(SecurityFindingFilter.NoFindingLine) && !rev.Inputs[0].Contains("[CWE-"), "Reviewer girdisi: " + rev.Inputs[0]);
+                string dir = TempDir();
+                True(QualityPipeline.PublishIfApproved(p, dir).Written, "yazıldı");
+            });
+
+            // ---- Çalıştırma #6 (23.12.2026, çekirdek c8db706d): e-posta anahtarlı oturum (gerçek kimlik doğrulama açığı) ----
+            T("SF-13: GERÇEK #6 kodu: GirisYap e-postayı oturum anahtarı yapıp ID döndürüyor → AuthProof YOK; Security'nin yetki satırları Reviewer'a GİDER, KDF varken 'Base64 kripto değil' CWE-327 düşer; 2. denemeye somut [DETERMİNİSTİK YETKİ DENETİMİ] + şablon gider", () =>
+            {
+                foreach (string dev in new[] { RealModelFixtures.Run6Attempt1Developer, RealModelFixtures.Run6Attempt2Developer })
+                {
+                    string c = CodeFenceParser.Parse(dev).JoinKind("csharp");
+                    True(CodeProofs.HasLoginMethod(c) && !CodeProofs.AuthProof(c, out string d) && d.StartsWith("GirisYap"), "kanıt yok");
+                }
+
+                var r = SecurityFindingFilter.Apply(RealModelFixtures.Run6Attempt1Security, RealModelFixtures.Run6Attempt1Developer, StaticVulnerabilityScanner.Scan(RealModelFixtures.Run6Attempt1Developer));
+                True(r.Text.Contains("[CWE-287]") && r.Text.Contains("[CWE-284]"), "yetki satırları kalır: " + r.Text);
+                True(!r.Text.Contains("[CWE-327]") && r.Changes.Any(x => x.StartsWith("CWE-327 düştü")), "Base64 iddiası düşer: " + string.Join("; ", r.Changes));
+
+                var dev2 = new FakeAgent(RealModelFixtures.Run6Attempt1Developer, RealModelFixtures.WalletRun6AuthFixHandWritten);
+                var sec2 = new FakeAgent(RealModelFixtures.Run6Attempt1Security, RealModelFixtures.Run6Attempt2Security);
+                var rev2 = new FakeAgent("FAIL", "KARAR: PASS");
+                string input = "[KULLANICI GÖREVİ]\n" + RealModelFixtures.Run4Task + "\n\n[PLAN]\nVERİ SÖZLEŞMESİ: Kullanici; Bakiye; IslemKaydi";
+                PipelineResult p = QualityPipeline.RunQualityLoopAsync(dev2, sec2, rev2, input, 2, buildValidator: BuildValidator.Validate).GetAwaiter().GetResult();
+                True(dev2.Inputs[1].Contains(QualityPipeline.AuthCheckPrefix + "GirisYap") && dev2.Inputs[1].Contains("Guid.NewGuid().ToString(); _oturumlar[anahtar] = kullanici.Id; return anahtar;"), "somut geri bildirim");
+                Eq(GateStatus.Pass, p.FinalDecision.Status, string.Join(" | ", p.FinalDecision.Reasons));
+                True(rev2.Inputs[1].Contains(SecurityFindingFilter.NoFindingLine) && !rev2.Inputs[1].Contains("[CWE-"), "düzeltilmiş kodda #6 Security satırları kanıtla düşer: " + rev2.Inputs[1]);
+            });
+            T("SF-14: elle düzeltilmiş #6 hedefi kanıtlanır ve saldırılar başarısız; giriş ID döndürürse veya oturum tablosuna e-posta yazarsa kanıt düşer; Developer prompt'unda oturum şablonu ve veri bütünlüğü kuralı var", () =>
+            {
+                string c = CodeFenceParser.Parse(RealModelFixtures.WalletRun6AuthFixHandWritten).JoinKind("csharp");
+                True(CodeProofs.AuthProof(c, out string d), d);
+                True(!CodeProofs.AuthProof(c.Replace("return anahtar;", "return kullanici.Id.ToString();"), out _), "ID döndüren giriş");
+                True(!CodeProofs.AuthProof(c.Replace("_oturumAnahtarlari[anahtar] = kullanici.Id;", "_oturumAnahtarlari[email] = kullanici.Id;"), out _), "e-posta anahtarı");
+                Eq(BuildValidationStatus.Passed, BuildValidator.Validate(RealModelFixtures.WalletRun6AuthFixHandWritten).Status, "derlenir");
+                True(StaticVulnerabilityScanner.Scan(RealModelFixtures.WalletRun6AuthFixHandWritten).BlockingFindings.Count() == 0, "SAST temiz");
+                string dp = rawPrompt("DeveloperAgent");
+                True(dp.Contains("string anahtar = Guid.NewGuid().ToString();") && dp.Contains("TryGetValue(oturumAnahtari, out int kullaniciId)") &&
+                     dp.Contains("Oturum tablosunun anahtarı e-posta veya kullanıcı ID'si OLAMAZ") && dp.Contains("VERİ BÜTÜNLÜĞÜ"), "prompt");
+                True(!CodeProofs.HasLoginMethod("public class A { public int Topla(int a, int b) => a + b; }"), "giriş olmayan görevde yetki geri bildirimi yok");
+            });
+
+            // ---- Çalıştırma #7 (23.12.2026, çekirdek a4d035d3): doğru kod, yazım hatalı değişken adı ----
+            T("SF-15: GERÇEK #7 kodları (deneme 1 'gosenderHesap', deneme 2 'gondenHesap'): otomatik ad düzeltmesi yalnızca tanımsız adı tanımlı 'gonderenHesap' yapar → gerçek BuildValidator 0 hata, SAST temiz, AuthProof ve AmountProof kanıtlanır; başka satır değişmez", () =>
+            {
+                foreach (var (dev, bad) in new[] { (RealModelFixtures.Run7Attempt1Developer, "gosenderHesap"), (RealModelFixtures.Run7Attempt2Developer, "gondenHesap") })
+                {
+                    Eq(BuildValidationStatus.Failed, BuildValidator.Validate(dev).Status, "özgün kod derlenmez");
+                    IdentifierTypoRepair.Result r = IdentifierTypoRepair.Repair(dev);
+                    Eq(1, r.Changes.Count, string.Join("; ", r.Changes));
+                    Eq($"'{bad}' → 'gonderenHesap' (4 yer)", r.Changes[0], "değişiklik");
+                    Eq(dev.Replace(bad, "gonderenHesap"), r.Output, "yalnızca hatalı ad değişti");
+                    Eq(BuildValidationStatus.Passed, BuildValidator.Validate(r.Output).Status, "düzeltilmiş kod derlenir");
+                    True(StaticVulnerabilityScanner.Scan(r.Output).BlockingFindings.Count() == 0, "SAST temiz");
+                    string c = CodeFenceParser.Parse(r.Output).JoinKind("csharp");
+                    True(CodeProofs.AuthProof(c, out string d) && CodeProofs.AmountProof(c), "kanıtlar: " + d);
+                    True(CodeProofs.NeverPopulatedCollections(Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(c).GetRoot()).Count == 0, "BV301 yok");
+                }
+            });
+            T("SF-16: ad düzeltmesi güvenlik sınırları: derlenen koda dokunmaz; BCL adına çevirmez; iki yakın aday varsa dokunmaz; uzak ada dokunmaz; CS1061 üye yazımı (Bakye→Bakiye) düzelir; mantık hatası (tanımsız ve benzeri olmayan ad) düzeltilmez", () =>
+            {
+                string W(string body) => "```csharp\nusing System;\nusing System.Collections.Generic;\npublic class Hesap { public int Id { get; set; } public decimal Bakiye { get; set; } }\n" +
+                                         "public class S {\n" + body + "\n}\n```\n```sql\nCREATE TABLE Hesap (Id INT, Bakiye DECIMAL(18,2));\n```";
+                string ok = W("public decimal F(Hesap hesap) { return hesap.Bakiye; }");
+                Eq(0, IdentifierTypoRepair.Repair(ok).Changes.Count, "derlenen kod");
+                Eq(0, IdentifierTypoRepair.Repair(W("public void F() { Consle.WriteLine(1); }")).Changes.Count, "BCL adına çevrilmez");
+                Eq(0, IdentifierTypoRepair.Repair(W("public int F(int hesapA, int hesapB) { return hesapC; }")).Changes.Count, "belirsiz aday");
+                Eq(0, IdentifierTypoRepair.Repair(W("public int F(int tutar) { return toplamTutar; }")).Changes.Count, "uzak ad");
+                var m = IdentifierTypoRepair.Repair(W("public decimal F(Hesap hesap) { return hesap.Bakye; }"));
+                True(m.Changes.Count == 1 && m.Output.Contains("hesap.Bakiye;") && BuildValidator.Validate(m.Output).Status == BuildValidationStatus.Passed, "üye: " + string.Join(";", m.Changes));
+                var v = IdentifierTypoRepair.Repair(W("public decimal F(Hesap gonderenHesap) { if (gonderenHesp == null) throw new Exception(); return gonderenHesp.Bakiye; }"));
+                True(v.Changes.Count == 1 && v.Changes[0] == "'gonderenHesp' → 'gonderenHesap' (2 yer)", string.Join(";", v.Changes));
+                Eq(0, IdentifierTypoRepair.Repair(W("public int F(string hesapAdi) { int x = hesapAdii; return x; }")).Changes.Count, "hatayı azaltmayan düzeltme (string→int) uygulanmaz");
+                Eq(3, IdentifierTypoRepair.Distance("abc", "xyz"), "uzaklık");
+                Eq(1, IdentifierTypoRepair.Distance("hesap", "hseap"), "yer değiştirme");
+            });
+            T("SF-17: kalite döngüsü (gerçek #7 1. deneme kodu): ad düzeltmesi Security'den ÖNCE uygulanır, Security/Reviewer düzeltilmiş kodu görür, gerçek #5 Security raporu kanıtla süzülür → 1. denemede PASS; yazılan C# dosyası düzeltilmiş kodu içerir; denetim raporunda düzeltme notu var; doğrulayıcı kapalıyken düzeltme yapılmaz", () =>
+            {
+                string input = "[KULLANICI GÖREVİ]\n" + RealModelFixtures.Run4Task + "\n\n[PLAN]\n" + RealModelFixtures.Run7Planner;
+                var dev = new FakeAgent(RealModelFixtures.Run7Attempt1Developer);
+                var sec = new FakeAgent(RealModelFixtures.Run5Attempt2Security);
+                var rev = new FakeAgent("KARAR: PASS");
+                PipelineResult p = QualityPipeline.RunQualityLoopAsync(dev, sec, rev, input, 3, buildValidator: BuildValidator.Validate).GetAwaiter().GetResult();
+                Eq(GateStatus.Pass, p.FinalDecision.Status, string.Join(" | ", p.FinalDecision.Reasons));
+                Eq(1, p.AttemptsUsed, "tek deneme");
+                True(sec.Inputs[0].Contains("gonderenHesap.Bakiye -= tutar") && !sec.Inputs[0].Contains("gosenderHesap"), "Security düzeltilmiş kodu görür");
+                True(rev.Inputs[0].Contains(SecurityFindingFilter.NoFindingLine), "Reviewer girdisi: " + rev.Inputs[0]);
+                True(p.Attempts[0].TypoRepairNote.Contains("'gosenderHesap' → 'gonderenHesap'"), "not");
+                string dir = TempDir();
+                var pub = QualityPipeline.PublishIfApproved(p, dir);
+                True(pub.Written, "yazıldı");
+                string cs = string.Join("\n", Directory.GetFiles(dir, "*.cs", SearchOption.AllDirectories).Select(File.ReadAllText));
+                True(cs.Contains("gonderenHesap.Bakiye -= tutar") && !cs.Contains("gosenderHesap"), "dosya düzeltilmiş");
+                FileGenerator.SaveAuditReport(RealModelFixtures.Run4Task, p, pub, dir);
+                True(File.ReadAllText(Path.Combine(dir, "Security_Audit_Report.md")).Contains("Otomatik ad düzeltmesi (derleyici önerisi): 'gosenderHesap' → 'gonderenHesap'"), "denetim");
+
+                var dev2 = new FakeAgent(RealModelFixtures.Run7Attempt1Developer);
+                var p2 = QualityPipeline.RunQualityLoopAsync(dev2, new FakeAgent("x"), new FakeAgent("KARAR: PASS"), input, 1).GetAwaiter().GetResult();
+                Eq(string.Empty, p2.Attempts[0].TypoRepairNote, "doğrulayıcı kapalı → düzeltme yok");
+            });
+
+            T("SF-18: genel görevler: görevde kimlik doğrulama/kullanıcı kavramı yoksa yetkilendirme iddiası kapsam dışı düşer (kanıtlanamaz iddia sonsuz FAIL üretmez); görevde giriş/kullanıcı varsa kanıtsız yetki iddiası KALIR", () =>
+            {
+                string lib = "```csharp\nusing System.Collections.Generic;\npublic class Kitap { public int Id { get; set; } public string Ad { get; set; } = \"\"; }\npublic class Kutuphane { private readonly List<Kitap> _k = new(); public void Ekle(Kitap k) { _k.Add(k); } public int Say() => _k.Count; }\n```\n```sql\nCREATE TABLE Kitap (Id INT, Ad NVARCHAR(200));\n```";
+                string rep = "[SAST ONAYI: temiz]\n[CWE-284] Kutuphane - CVSS 7.5 - Ekle metodunda yetkilendirme yok; herkes kitap ekleyebilir.";
+                var a = SecurityFindingFilter.Apply(rep, lib, null, "Basit bir kütüphane kitap listesi için C# sınıfı ve SQL CREATE TABLE şeması oluştur.");
+                True(!a.Text.Contains("[CWE-284]") && a.Text.Contains(SecurityFindingFilter.NoFindingLine) && a.Changes.Single().Contains("kapsam dışı"), a.Text);
+                var b = SecurityFindingFilter.Apply(rep, lib, null, "Kullanıcı girişi olan bir kütüphane sistemi oluştur.");
+                True(b.Text.Contains("[CWE-284]"), "görevde kullanıcı var → kalır");
+                var w = SecurityFindingFilter.Apply(rep, lib, null, "Dijital cüzdan");
+                True(w.Text.Contains("[CWE-284]"), "para/cüzdan görevi → kalır");
+                var pw = SecurityFindingFilter.Apply(rep, lib.Replace("public string Ad", "public string SifreHash { get; set; } = \"\"; public string Ad"), null, "Basit bir kütüphane kitap listesi oluştur.");
+                True(pw.Text.Contains("[CWE-284]"), "kodda parola var → kalır");
+                string libLogin = lib.Replace("public int Say() => _k.Count;", "public int Say() => _k.Count; public bool GirisYap(string ad) => ad.Length > 0;");
+                True(SecurityFindingFilter.Apply(rep, libLogin, null, "Basit bir kütüphane kitap listesi oluştur.").Text.Contains("[CWE-284]"), "kodda giriş metodu var → kalır");
+                var c = SecurityFindingFilter.Apply(rep, lib, null, null);
+                True(c.Text.Contains("[CWE-284]"), "görev bilinmiyorsa → kalır (fail-closed)");
+            });
+
+            T("SF-19: dayanıklılık: düzeltilmiş gerçek #7 koduna karşı modelin şimdiye kadar yazdığı TÜM gerçek Security raporları (#4, #5, #6; 6 rapor) süzülünce Reviewer'a hiçbir [CWE] satırı gitmez; aynı raporlar gerçek #6 (açıklı) koduna karşı yetki satırlarını KORUR", () =>
+            {
+                string fixedCode = IdentifierTypoRepair.Repair(RealModelFixtures.Run7Attempt1Developer).Output;
+                string[] reports = { RealModelFixtures.Run4Attempt1Security, RealModelFixtures.Run4Attempt2Security, RealModelFixtures.Run5Attempt1Security,
+                                     RealModelFixtures.Run5Attempt2Security, RealModelFixtures.Run6Attempt1Security, RealModelFixtures.Run6Attempt2Security };
+                foreach (string rep in reports)
+                {
+                    var r = SecurityFindingFilter.Apply(rep, fixedCode, StaticVulnerabilityScanner.Scan(fixedCode), RealModelFixtures.Run4Task);
+                    True(!r.Text.Contains("[CWE-") && r.Text.Contains(SecurityFindingFilter.NoFindingLine), "kalan: " + r.Text);
+                }
+
+                foreach (string rep in new[] { RealModelFixtures.Run6Attempt1Security, RealModelFixtures.Run6Attempt2Security })
+                {
+                    var r = SecurityFindingFilter.Apply(rep, RealModelFixtures.Run6Attempt2Developer, null, RealModelFixtures.Run4Task);
+                    True(r.Text.Contains("[CWE-284]"), "açıklı kodda yetki satırı kalır: " + r.Text);
+                }
+            });
+
+            // ---- Çalıştırma #8 (23.12.2026, çekirdek 7f9a5313): kapatılmamış ```csharp çiti ----
+            T("SF-24: 'gondericiEmail' gibi gönderici parametresi oturumla karşılaştırılmıyorsa yetki KANITLANAMAZ (PASS alan gerçek arayüzdeki imza: ParaTransferEt(oturumAnahtari, gondericiEmail, tutar, aliciEmail)); karşılaştırılıyorsa kanıtlanır", () =>
+            {
+                string W(string check) => "using System; using System.Collections.Generic; using System.Linq; using System.Security.Cryptography;\n" +
+                    "public class K { public int Id { get; set; } public string Email { get; set; } = \"\"; public string SifreHash { get; set; } = \"\"; public string SifreSalt { get; set; } = \"\"; }\n" +
+                    "public class S { private readonly List<K> _k = new(); private readonly Dictionary<string, int> _oturumlar = new();\n" +
+                    "public string? GirisYap(string email, string sifre) { var k = _k.FirstOrDefault(x => x.Email == email); if (k == null) return null; byte[] h = Rfc2898DeriveBytes.Pbkdf2(sifre, Convert.FromBase64String(k.SifreSalt), 100000, HashAlgorithmName.SHA256, 32); if (!CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(k.SifreHash), h)) return null; string anahtar = Guid.NewGuid().ToString(); _oturumlar[anahtar] = k.Id; return anahtar; }\n" +
+                    "public void ParaTransferEt(string oturumAnahtari, string gondericiEmail, decimal tutar, string aliciEmail) { if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId)) throw new UnauthorizedAccessException(); if (tutar <= 0) throw new ArgumentException();\n" +
+                    "var g = _k.First(x => x.Email == gondericiEmail);\n" + check + "\n} }";
+                True(!CodeProofs.AuthProof(W(""), out string d1) && d1.Contains("gondericiEmail"), "karşılaştırma yok: " + d1);
+                True(CodeProofs.AuthProof(W("if (g.Id != kullaniciId) throw new UnauthorizedAccessException();"), out string d2), "karşılaştırma var: " + d2);
+            });
+            T("SF-25: İLK GERÇEK PASS kodu (#9, kullanıcının gönderdiği Generated_Library.cs): gondericiEmail oturum kullanıcısıyla aynı sorguda bağlanıyor → AuthProof ve AmountProof KANITLANIR, derlenir, SAST temiz; sorgudan '&& u.Id == kullaniciId' veya null kontrolü silinirse kanıt DÜŞER", () =>
+            {
+                string c = RealModelFixtures.Run9PassGeneratedLibrary;
+                True(CodeProofs.AuthProof(c, out string d) && CodeProofs.AmountProof(c), "kanıt: " + d);
+                string fence = "```csharp\n" + c + "\n```\n```sql\nCREATE TABLE Kullanici (Id INT, Ad NVARCHAR(200), Email NVARCHAR(200), SifreHash NVARCHAR(200), SifreSalt NVARCHAR(200), TarihKayit DATETIME2);\nCREATE TABLE Hesap (Id INT, KullaniciId INT, Bakiye DECIMAL(18,2), Durum BIT);\nCREATE TABLE IslemKaydi (Id INT, HesapId INT, Tutar DECIMAL(18,2), Tip NVARCHAR(200), TarihIslem DATETIME2);\n```";
+                Eq(BuildValidationStatus.Passed, BuildValidator.Validate(fence).Status, "derlenir");
+                True(StaticVulnerabilityScanner.Scan(fence).BlockingFindings.Count() == 0, "SAST temiz");
+                string noTie = c.Replace(" && u.Id == kullaniciId", "");
+                bool okNoTie = CodeProofs.AuthProof(noTie, out string d2); True(noTie != c && !okNoTie && d2.Contains("gondericiEmail"), "bağlama silinince: " + d2);
+                string noNull = c.Replace("if (gonderenKullanici == null) throw new UnauthorizedAccessException(\"Gönderici kimliği doğrulanamadı.\");", "");
+                True(noNull != c && !CodeProofs.AuthProof(noNull, out _), "null kontrolü silinince");
+                foreach (string rep in new[] { RealModelFixtures.Run4Attempt1Security, RealModelFixtures.Run4Attempt2Security, RealModelFixtures.Run5Attempt1Security,
+                                               RealModelFixtures.Run5Attempt2Security, RealModelFixtures.Run6Attempt1Security, RealModelFixtures.Run6Attempt2Security })
+                {
+                    var r = SecurityFindingFilter.Apply(rep, fence, StaticVulnerabilityScanner.Scan(fence), RealModelFixtures.Run4Task);
+                    True(!r.Text.Contains("[CWE-") && r.Text.Contains(SecurityFindingFilter.NoFindingLine), "gerçek raporlar süzülür: " + r.Text);
+                }
+            });
+            T("SF-20: GERÇEK #8 deneme 2 çıktısı: ```csharp kapatılmadan ```sql başlıyor → çit onarımı yalnızca bir ``` satırı ekler; sonra SAST TAMAMLANIR ve temiz, gerçek BuildValidator 0 hata, AuthProof/AmountProof kanıtlanır", () =>
+            {
+                string raw = RealModelFixtures.Run8Attempt2Developer;
+                True(CodeFenceParser.Parse(raw).HasUnclosedFence && !StaticVulnerabilityScanner.Scan(raw).Completed, "özgün çıktı KISMİ");
+                string fixedText = FenceRepair.Repair(raw, out bool changed);
+                True(changed, "onarıldı");
+                Eq(raw.Replace("}\n\n```sql", "}\n\n```\n```sql"), fixedText, "yalnızca kapatıcı çit eklendi");
+                string code = AgentOutputFilter.SelectEvaluatedBlocks(fixedText, out int dropped);
+                Eq(0, dropped, "fazladan blok yok");
+                ScanResult sc = StaticVulnerabilityScanner.Scan(code);
+                True(sc.Completed && sc.BlockingFindings.Count() == 0, "SAST tamam ve temiz: " + string.Join(" ", sc.Warnings));
+                Eq(BuildValidationStatus.Passed, BuildValidator.Validate(code).Status, "derlenir");
+                string c = CodeFenceParser.Parse(code).JoinKind("csharp");
+                True(CodeProofs.AuthProof(c, out string d) && CodeProofs.AmountProof(c), "kanıtlar: " + d);
+            });
+            T("SF-21: çit onarımı sınırları: dengeli çıktıya dokunmaz; sondaki kapanmamış bloğu kapatır; satır içi ``` olan metinde dengelenemezse değiştirmez", () =>
+            {
+                string ok = "```csharp\nclass A {}\n```\n```sql\nCREATE TABLE A (Id INT);\n```";
+                Eq(ok, FenceRepair.Repair(ok, out bool c1), "dengeli");
+                True(!c1, "değişmedi");
+                string tail = "```csharp\nclass A {}\n```\n```sql\nCREATE TABLE A (Id INT);";
+                Eq(tail + "\n```", FenceRepair.Repair(tail, out bool c2), "sona kapatıcı");
+                True(c2 && CodeFenceParser.Parse(FenceRepair.Repair(tail, out _)).Blocks.Count == 2, "iki blok");
+                string inline = "Not: ``` işareti\n```csharp\nclass A {}\n```";
+                string inline2 = "x ``` y\n```csharp\nclass A {}\n```sql\nCREATE TABLE A (Id INT);";
+                Eq(inline2, FenceRepair.Repair(inline2, out bool c4), "iki ekleme sonrası hâlâ dengesiz → değişmez");
+                True(!c4, "değişmedi (2)");
+                Eq(inline, FenceRepair.Repair(inline, out bool c3), "satır içi çit");
+                True(!c3, "değişmedi");
+            });
+            T("SF-22: GERÇEK #8: deneme 1 BV301 '_oturumlar' → 2. denemeye OTURUM ipucu gider (genel 'kayıt metodu' ipucu değil); deneme 2 çit onarımıyla Security/Reviewer'a ulaşır, gerçek #6 Security raporu kanıtla süzülür → PASS ve SQL dahil dosyalar yazılır; denetimde çit onarımı notu", () =>
+            {
+                BuildValidationResult b1 = BuildValidator.Validate(RealModelFixtures.Run8Attempt1Developer);
+                True(b1.Errors.Any(e => e.Code == "BV301" && e.Message.Contains("_oturumlar")), "BV301");
+                List<string> hints = QualityPipeline.BuildErrorHints(b1);
+                True(hints.Contains(QualityPipeline.SessionNeverStoredHint) && !hints.Contains(QualityPipeline.NeverPopulatedHint), "oturum ipucu");
+
+                string input = "[KULLANICI GÖREVİ]\n" + RealModelFixtures.Run4Task + "\n\n[PLAN]\n" + RealModelFixtures.Run8Planner;
+                var dev = new FakeAgent(RealModelFixtures.Run8Attempt1Developer, RealModelFixtures.Run8Attempt2Developer);
+                var sec = new FakeAgent(RealModelFixtures.Run6Attempt1Security);
+                var rev = new FakeAgent("KARAR: PASS");
+                PipelineResult p = QualityPipeline.RunQualityLoopAsync(dev, sec, rev, input, 3, buildValidator: BuildValidator.Validate).GetAwaiter().GetResult();
+                Eq(GateStatus.Pass, p.FinalDecision.Status, string.Join(" | ", p.FinalDecision.Reasons));
+                Eq(2, p.AttemptsUsed, "2. denemede");
+                True(dev.Inputs[1].Contains(QualityPipeline.SessionNeverStoredHint), "ipucu 2. denemeye gitti");
+                True(rev.Inputs[0].Contains(SecurityFindingFilter.NoFindingLine) && !rev.Inputs[0].Contains("[CWE-"), "Reviewer girdisi: " + rev.Inputs[0]);
+                True(p.Attempts[1].FenceRepairNote.Length > 0 && p.Attempts[1].RawDeveloperOutput == RealModelFixtures.Run8Attempt2Developer, "not + ham çıktı korunur");
+                string dir = TempDir();
+                var pub = QualityPipeline.PublishIfApproved(p, dir);
+                True(pub.Written, "yazıldı");
+                True(Directory.GetFiles(dir, "*.sql", SearchOption.AllDirectories).Select(File.ReadAllText).Any(x => x.Contains("CREATE TABLE IslemKaydi")), "SQL dosyası");
+                FileGenerator.SaveAuditReport(RealModelFixtures.Run4Task, p, pub, dir);
+                True(File.ReadAllText(Path.Combine(dir, "Security_Audit_Report.md")).Contains("Otomatik çit onarımı"), "denetim");
+            });
+            T("SF-23: doğrulayıcısız eski yolda bile kapanmamış çit + eksik SQL son deneme değilse döngüyü BİTİRMEZ; eksik blok uyarısıyla sonraki denemeye geçilir", () =>
+            {
+                string broken = "```csharp\nusing System;\npublic class A { public int Id { get; set; } }\n```\n```sql\nCREATE TABLE A (Id INT);";
+                var dev = new FakeAgent(broken, RealModelFixtures.WalletRun6AuthFixHandWritten);
+                PipelineResult p = QualityPipeline.RunQualityLoopAsync(dev, new FakeAgent("[SAST ONAYI] temiz"), new FakeAgent("KARAR: PASS"), "[KULLANICI GÖREVİ]\nx\n\n[PLAN]\ny", 2).GetAwaiter().GetResult();
+                Eq(2, p.AttemptsUsed, "2. denemeye geçti");
+                Eq(GateStatus.Pass, p.FinalDecision.Status, string.Join(" | ", p.FinalDecision.Reasons));
             });
 
             // ---- Koşum ----

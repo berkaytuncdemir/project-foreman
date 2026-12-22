@@ -1,5 +1,154 @@
 # Project Foreman WinForms: teslim raporu (Aşama 1–6 + Windows düzeltmesi 1)
 
+## 0p. İlk gerçek PASS ve gönderici parametresi kanıtı (çekirdek 7f9a5313 ile cüzdan görevi #9)
+
+**Kanıt (kullanıcı ekran görüntüleri, 23.12.2026 01:07):** Çekirdek 7f9a5313 ile cüzdan görevi 1. denemede PASS aldı (Derleme 0 hata, SAST temiz, Security çalıştı, Reviewer PASS). `Generated_Library.cs` ve `Generated_Database.sql` yazıldı. Otomatik üretilen arayüz (GeneratedApp.exe; 4 sınıf, 4 işlem) açıldı.
+
+**Gözlem:** Üretilen imza `ParaTransferEt(string oturumAnahtari, string gondericiEmail, decimal tutar, string aliciEmail)`. AuthProof'un "işlemi yapan" parametre listesinde `gonderici` yoktu. Bu nedenle böyle bir parametre oturumla karşılaştırılmasa da yetki kanıtlanmış sayılabilirdi.
+
+**Düzeltme:**
+- AuthProof aktör listesine `gonderici/gönderici/odeyen/ödeyen/payer` eklendi.
+- Parametreden türetilen değişkenle yapılan karşılaştırma da tanınır (ör. `var g = _k.First(x => x.Email == gondericiEmail); if (g.Id != kullaniciId) throw …`).
+- Karşılaştırma yoksa kanıt yoktur ve yetki satırları Reviewer'a gider.
+- SF-24 eklendi (205 → 206). Mutasyon AC/AD yakalandı.
+
+**Sürüm:** `c8b2a4fb…` → `d85f7bfa…`; çekirdek 206/206, uygulama 104/104.
+
+**Ek (aynı gün, kullanıcının gönderdiği PASS kodu ile):** İlk gerçek PASS'in `Generated_Library.cs` dosyası incelendi. Gönderici, oturum kullanıcısına aynı sorguda bağlanıyor ve sonuç boşsa istisna fırlatılıyor:
+
+```csharp
+_kullanicilar.FirstOrDefault(u => u.Email == gondericiEmail && u.Id == kullaniciId);
+if (gonderenKullanici == null) throw …
+```
+
+Kod GÜVENLİ. Ancak d85f7bfa'daki AuthProof bu kalıbı tanımıyordu; böyle bir kod gereksiz FAIL alabilirdi. Düzeltme: bu kalıp (aynı ifadede aktör ve oturum karşılaştırması + `== null` ise `throw`) bağlama sayılır.
+- SF-25: gerçek PASS kodu AYNEN fixture olarak eklendi. Bu kodda kanıt kurulur, kod derlenir ve SAST temizdir. 6 gerçek Security raporunun hepsi süzülür. `&& u.Id == kullaniciId` veya null kontrolü silinirse kanıt düşer.
+- Mutasyon AE/AF yakalandı.
+- Sürüm `d85f7bfa…` → `3f3112cc…`; çekirdek 207/207, uygulama 104/104.
+- PASS kodundaki küçük işlevsel kusurlar (güvenlik açığı değil): bir transferin iki işlem kaydı aynı Id'yi alıyor; kendine transfer engellenmiyor (bakiye değişmez).
+
+## 0o. Gerçek model düzeltmesi 11: kapatılmamış kod çiti ve erken biten döngü (çekirdek 7f9a5313 ile cüzdan görevi #8)
+
+**Kanıt:** `foreman_20261223_005731.log`.
+- **Deneme 1:** Model `_oturumlar` tablosunu sınıfın sonunda tanımladı ama girişte hiç doldurmadı; giriş metoduna kurala dair uzun yorumlar yazdı. BV301 bunu doğru yakaladı (giriş hiçbir oturum üretemiyordu).
+- **Deneme 2:** Kod güvenlik ve derleme açısından doğruydu, ancak ```` ```csharp ```` bloğu kapatılmadan ```` ```sql ```` başladı. Ayrıştırıcı SQL'i blok dışında gördü, SAST KISMİ kaldı. Kısmi taramanın bu nedeni "yalnızca eksik blok" sayılmadığı için döngü 3. denemeye geçmeden ERROR ile bitti.
+
+**Düzeltmeler (çekirdek):**
+- **`FenceRepair`:** yalnızca çit sayısı tekken çalışır.
+  - Açık blok içinde dilli yeni bir çit (```` ```sql ````) görülürse önce kapatıcı ```` ``` ```` eklenir.
+  - Sonda açık blok kalırsa ```` ``` ```` eklenir.
+  - Onarım çitleri dengeleyemezse hiçbir şey değişmez. Kod içeriğine dokunulmaz.
+  - Ham çıktı `RawDeveloperOutput` olarak korunur; not konsola ve denetim raporuna yazılır.
+- **Kendini onarma genişletildi:** kapanmamış çit uyarısı da "eksik blok" sayılır. Deneme hakkı varsa döngü bitmez, eksik blok uyarısıyla sonraki denemeye geçilir (son denemede davranış aynı: ERROR).
+- **Oturuma özgü BV301 ipucu:** doldurulmayan koleksiyon oturum tablosuysa 2. denemeye "GirisYap içinde `_oturumlar[anahtar] = kullanici.Id; return anahtar;`" ipucu gider. Genel "kayıt metodunda Add" ipucu gitmez.
+
+**Testler:**
+- SF-20…SF-23 (201 → 205). #8 çıktıları AYNEN eklendi.
+- SF-22: deneme 1 → oturum ipucu, deneme 2 → çit onarımı → gerçek #6 Security raporu kanıtla süzülür → PASS; SQL dahil dosyalar yazılır.
+- SR-4 yeni davranışa göre güncellendi.
+- Mutasyon Y/Z/AA/AB yakalandı (`kanitlar/mutasyon_0o.txt`).
+
+**Sürüm:** `7f9a5313…` → `c8b2a4fb…`; çekirdek 205/205, uygulama 104/104.
+
+## 0n. Gerçek model düzeltmesi 10: yazım hatalı değişken adı, genel görev kapsamı ve deneme sayısı (çekirdek a4d035d3 ile cüzdan görevi #7)
+
+**Kanıt:** `foreman_20261223_003758.log`. Oturum şablonu çalıştı: kodun güvenlik tarafı tamamen doğru (Guid oturum anahtarı, her metotta `TryGetValue`, `tutar <= 0` reddi, kayıtta 0 bakiyeli hesap, alıcı ve kendine transfer kontrolü). FAIL'in TEK nedeni yazım hatasıydı:
+- Deneme 1: `gonderenHesap` tanımlandı, `gosenderHesap` diye kullanıldı (4 × CS0103).
+- Deneme 2: model bunu düzeltirken `gondenHesap` yazdı.
+- Security ve Reviewer hiç çalışmadı ([B1]).
+
+**Düzeltmeler (çekirdek):**
+- **`IdentifierTypoRepair`:** IDE'deki "Did you mean …?" düzeltmesinin deterministik karşılığıdır. Developer çıktısı SAST'tan ÖNCE yalnızca şu durumlarda düzeltilir:
+  - CS0103 ve CS1061 hataları;
+  - aday, kaynakta tanımlı ve o noktada kapsamda olan bir sembol (BCL adına asla çevrilmez);
+  - aynı ilk harf, düzenleme uzaklığı ≤ max(2, uzunluk/3), tek ve açık ara en iyi aday;
+  - derleme hata sayısı azalmazsa hiçbir şey değişmez.
+  Mantık değişmez. SAST, BuildValidator, Security, Reviewer ve yazılan dosya düzeltilmiş kodu kullanır. Değişiklik konsola ve denetim raporuna ("Otomatik ad düzeltmesi (derleyici önerisi): 'gosenderHesap' → 'gonderenHesap' (4 yer)") yazılır.
+- **Genel görevler için süzgeç kapsamı:** görevde ve kodda kullanıcı/giriş/parola/oturum/para kavramı yoksa (ör. "kütüphane kitap listesi") yetkilendirme iddiası kapsam dışı sayılır. Aksi halde kanıtlanamayan bir iddia her görevi kalıcı olarak FAIL ettirirdi. Görev bilinmiyorsa, kodda giriş metodu veya parola varsa iddia KALIR.
+- **Developer prompt'u:**
+  - VERİ BÜTÜNLÜĞÜ kuralı yalnızca bakiye/hesap/transfer içeren görevlerde geçerlidir (başka görevlere bakiye eklenmez).
+  - Yeni AD KURALI: kısa ASCII adlar, tanımlanan ad aynen kullanılır.
+- **maxAttempts 2 → 3** (Main, `ForemanOrchestrator`, `CoreInfo`). Her denemede aynı kapı ve aynı kurallar geçerlidir; güvenlik eşiği değişmedi. 9B model rastgele hatalar (yazım, belirsiz düzeltme) yaptığı için bir ek deneme hakkı tanındı.
+
+**Testler:**
+- Çekirdek: SF-15…SF-19 (196 → 201). SF-19, düzeltilmiş #7 koduna karşı #4/#5/#6'daki 6 gerçek Security raporunun tamamının süzüldüğünü ve aynı raporların açıklı #6 kodunda yetki satırlarını koruduğunu doğrular.
+- Uygulama: 3 denemeye göre güncellendi (104/104).
+- Mutasyon S…X yakalandı (`kanitlar/mutasyon_0n.txt`).
+
+**Sürüm:** `a4d035d3…` → `7f9a5313…`; çekirdek 201/201, uygulama 104/104.
+
+**Rapor etkisi:** Bitirme raporundaki "×2 deneme" anlatımı PASS sonrası "×3" olarak güncellenmelidir.
+
+## 0m. Gerçek model düzeltmesi 9: e-posta anahtarlı oturum (gerçek açık) ve somut yetki geri bildirimi (çekirdek c8db706d ile cüzdan görevi #6)
+
+**Kanıt:** `foreman_20261222_235827.log`. Bu çalıştırmadaki FAIL yanlış alarm DEĞİLDİR, model gerçek bir kimlik doğrulama açığı yazdı:
+- `GirisYap`, oturum tablosuna e-postayı anahtar olarak yazıp kullanıcı ID'sini döndürdü. E-postayı bilen herkes `Sorgula(email)` ve `Transfer(email, …)` çağırarak başkasının adına işlem yapabilirdi.
+- `Transfer` oturumu doğrulamadan indeksledi.
+- Kayıt bakiye oluşturmadığı için kimse para gönderemezdi. Transfer, var olmayan hedef için yeni bakiye açtı.
+
+Yeni süzgeç yetki satırlarını doğru biçimde Reviewer'a iletti (AuthProof kurulamadı) ve Reviewer FAIL verdi. Ancak 2. denemede Developer yalnızca `kullanici.Email` → `email` değiştirdi: Security bulgusu ("oturum anahtarı e-posta ile eşleşir") 9B model için fazla belirsizdi.
+
+**Düzeltmeler (çekirdek):**
+- **Developer prompt'u:** soyut OTURUM/GİRİŞ kuralları yerine aynen uygulanacak kısa bir **oturum şablonu** geldi (`Guid.NewGuid` anahtar, `_oturumlar[anahtar] = kullanici.Id; return anahtar;`, her metodun başında `TryGetValue`). Ayrıca açık yasaklar eklendi: tablo anahtarı e-posta/ID olamaz, giriş ID döndürmez. **VERİ BÜTÜNLÜĞÜ** kuralı: kayıtta 0 bakiyeli kayıt, hedef yoksa istisna, kendine transfer yok.
+- **Deterministik yetki geri bildirimi:** kod derlenmiş, giriş metodu var ama AuthProof kurulamıyorsa 2. denemeye `[DETERMİNİSTİK YETKİ DENETİMİ]` gider. İçinde kanıtın hangi metotta neden kurulamadığı (ör. "GirisYap: oturum anahtarını KDF doğrulamasıyla üretip döndürmüyor") ve zorunlu düzeltme kalıbı bulunur.
+- **AuthProof sıkılaştırıldı:** giriş metodu, oturum tablosuna ANAHTAR olarak yazdığı değişkeni döndürmelidir (`ReturnsStoredSessionKey`).
+- **Süzgeç:** KDF çıktısının (hash/salt) Base64 ile saklandığını "zayıf kripto" sayan CWE-327 satırı düşer. Başka bir verinin Base64 ile "şifrelenmesi" iddiası (gerçek günlük #1) korunur.
+
+**Testler:** SF-13, SF-14 (194 → 196); SE-1 ve SF-5 yeni prompt metnine göre güncellendi. #6 çıktıları AYNEN eklendi. `WalletRun6AuthFixHandWritten` ELLE düzeltilmiştir; SF-13'te Reviewer sahte ajandır. Mutasyon P/Q/R yakalandı.
+
+**Sürüm:** `c8db706d…` → `a4d035d3…`; çekirdek 196/196, uygulama 104/104.
+
+## 0l. Gerçek model düzeltmesi 8: Security iddialarının kodla doğrulanması ve hiç doldurulmayan koleksiyon (qwen3.5-9b, Thinking kapalı, çekirdek 8b830f5a ile cüzdan görevi #5)
+
+**Kanıt:** `foreman_20261222_233330.log` ve aynı çalıştırmanın `Security_Audit_Report.md` dosyası. Kapsam düzeltmesi çalıştı: Rol yok, `GirisYap` Guid oturum anahtarı döndürüyor, `ParaTransferEt` oturumu doğruluyor, kaynak kullanıcıyı oturumla karşılaştırıyor ve `tutar <= 0` reddediyor; kod derleniyor ve SAST temiz. Buna rağmen iki deneme de R5 (Reviewer FAIL) ile bitti.
+
+**Kök nedenler:**
+1. Security ajanı kodda dayanağı olmayan satırlar yazdı: kendi içinde "risk yoktur" diyen `[CWE-287]`; atomiklik ve tablo ilişkisi için yanlış etiketli `[CWE-327]` ("teoriktir", "açıklama değildir ancak"); oturum süresi için `[CWE-798]`. Önceki süzgeç yalnızca CWE numarasına baktığı için 287/327 engelleyici kaldı ve Reviewer FAIL verdi.
+2. Hiçbir ajanın yakalamadığı gerçek işlevsel hata: `KayitOl` hesap kaydı oluşturmuyor, `_hesapListesi` hiç doldurulmuyor. Bu yüzden `BakiyeSorgula` ve `ParaTransferEt` her zaman "Hesap bulunamadı" ile duruyor.
+
+**Düzeltmeler (çekirdek):**
+- **`CodeProofs.AuthProof`:** Roslyn sözdizimi ağacıyla deterministik yetkilendirme kanıtı. Şunlar aranır: oturum tablosu (`Dictionary<string, …>`); giriş metodunun KDF ve `FixedTimeEquals` ile doğrulayıp `Guid.NewGuid` anahtarı tabloya yazması ve döndürmesi; kayıt/giriş dışındaki her public metodun oturum parametresini `ContainsKey`/`TryGetValue` ile doğrulaması; işlemi yapanı seçen parametrenin (kaynak…, kullanici…, hesap…, email…) bir `if` içinde oturumdan alınan değerle karşılaştırılması. Tek bir koşul eksikse kanıt yoktur.
+- **`CodeProofs.AmountProof`:** her sayısal tutar/miktar parametresi için `<= 0` (veya `< 0`) denetimi.
+- **`SecurityFindingFilter` yeniden yazıldı:**
+  - Yetkilendirme ve tutar iddiaları ancak ilgili kanıt BAŞARILIYSA düşer. Kanıt yoksa (ör. gerçek #3 IDOR kodu, gerçek #4 anahtar döndürmeyen `Giris`) satır, etiketi ne olursa olsun Reviewer'a gider.
+  - Kripto iddiaları kodda zayıf algoritma, SAST bulgusu, KDF'siz parola veya Base64 yoksa düşer. CWE-89 ve CWE-798 iddiaları çalıştırılan SQL veya sabit sır yoksa düşer.
+  - Prototip kapsamı dışındaki CWE'ler ve `[ÖNERİ]` satırları Reviewer'a gitmez.
+  - Bulgu kalmazsa rapora `[DETERMİNİSTİK DOĞRULAMA] … açık bulgu kalmadı` satırı eklenir; Reviewer talimatı bu satırın açık olmadığını söyler.
+  - Özgün rapor konsolda ve denetim kaydında (`SecurityReportOriginal`) olduğu gibi kalır; düşen her satır gerekçesiyle "Bulgu süzgeci" notuna yazılır.
+- **BuildValidator BV301:** okunan ama hiçbir yerde doldurulmayan koleksiyon alanı (List/Dictionary/HashSet…) derleme hatası sayılır. 2. denemeye satırı ve "kayıt metodunda hesabı Add ile oluştur" ipucu gider. Uygulama kod kataloğuna BV301 eklendi.
+- SAST, SecurityGate kuralları ve fail-closed davranış değişmedi.
+
+**Testler:**
+- Çekirdek: SF-9…SF-12 (190 → 194); SF-3 ve SF-7 yeni süzgeç davranışına göre güncellendi.
+- Gerçek günlük #5 çıktıları `RealModelFixtures` içine AYNEN eklendi. O sürümün süzgecinin eklediği "(otomatik: …)" ekleri çıkarılıp modelin özgün etiketleri geri konmuştur.
+- `WalletRun5HesapFixHandWritten` ELLE düzeltilmiştir: #5 deneme 2 koduna yalnızca `KayitOl` içinde hesap ekleme satırı eklendi. SF-12'de Reviewer sahte bir ajandır.
+- Mutasyon denetimi: AuthProof/AmountProof/BV301/süzgeç kuralları bozulduğunda testler kırmızıya döner (`kanitlar/mutasyon_0l.txt`).
+
+**Sürüm:** `Program.cs` SHA-256 `8b830f5a…` → `c8db706d…`; çekirdek 194/194, uygulama 104/104.
+
+**Sınır:** Bu değişiklikler gerçek modelin #5 çıktılarında PASS yolunu açar (yetkilendirme kanıtlı, gürültü süzülür, eksik hesap BV301 ile geri bildirilir). Gerçek LM Studio çalıştırmasında PASS ise ancak Windows'ta yeniden çalıştırılarak doğrulanabilir.
+
+## 0k. Gerçek model düzeltmesi 7: kapsam sızıntısı, Security bulgu gürültüsü, oturum anahtarı (qwen3.5-9b, Thinking kapalı, çekirdek 7595cba0 ile cüzdan görevi #4)
+
+- **Kanıt (kullanıcının ham günlüğü `foreman_20261222_230443.log`):**
+  - **Zaman aşımı çözüldü:** Thinking kapatılınca görev 4 dk 33 sn sürdü; iki deneme de derlendi ve SAST temiz geçti.
+  - **Kapsam sızıntısı:** Foreman, kendi talimatındaki "(ör. bildirim, rol yönetimi, raporlama)" örneğini `KAPSAM: Rol yönetimi, Bildirim, Raporlama` satırı olarak kopyaladı. Planner bunu kapsam sanıp Rol varlığı ve "rol tabanlı yetkilendirme" görevi ekledi; Developer içi boş `RolKontrol` yazdı; Security CWE-285/862 dedi ve iki deneme FAIL oldu. 2. deneme 1. denemenin neredeyse aynısıydı.
+  - **Security gürültüsü:** Kodda çalıştırılan SQL yokken CWE-89, sabit sır yokken CWE-798 (Guid oturum için), sıralama için CWE-209 yazıldı.
+  - **İşlevsel hata (SF-5):** `Giris` oturum anahtarını döndürmüyordu; `BakiyeSorgula`/`ParaTransferi` hiç kullanılamazdı.
+  - **Hafıza kirlenmesi:** Aynı oturumdaki önceki görevlerin kayıtları (ör. önceki Security raporları) her ajanın bağlamına giriyordu.
+- **Değişiklikler (çekirdek):**
+  - **`ScopeGuard`:** Foreman çıktısından yalnızca ALAN/VARLIKLAR/İŞLEMLER/GÜVENLİK satırları Planner'a gider. Planner planından görevde geçmeyen rol yönetimi, bildirim, raporlama ve anahtar saklama varlıkları, alanları ve görevleri deterministik olarak çıkarılır; Developer'a not eklenir. Görev bunları açıkça isterse hiçbir şey çıkarılmaz.
+  - **Foreman talimatı:** Kopyalanabilecek özellik örnek listesi kaldırıldı.
+  - **`SecurityFindingFilter`:** Reviewer'a gitmeden önce `[CWE-89]` (kodda çalıştırılan SQL ve SAST CWE-89 bulgusu yoksa), `[CWE-798]` (SAST bulgusu ve koddaki sabit parola/anahtar değeri yoksa) ve prototipte engelleyici olmayan CWE'ler (ör. 209, 203, 362, 400) gerekçeli `[ÖNERİ]`'ye çevrilir. SAST, BuildValidator ve `SecurityGate.Decide` değişmedi. Dönüşümler denetim raporuna "Bulgu süzgeci" olarak yazılır.
+  - **Developer talimatı:** GİRİŞ KURALI (giriş metodu oturum anahtarını döndürür) ve YARIM KOD YASAĞI (içi boş/hiçbir şeyi engellemeyen metot ve plan dışı özellik yok).
+  - **2. deneme:** Koddaki görevde istenmeyen sınıf/metot adları `[KAPSAM DIŞI KOD]` olarak listelenir ve silinmeleri istenir.
+  - **Hafıza:** `ProjectMemory.BeginTask()`; modele giden bağlam yalnızca geçerli görevin kayıtlarıdır (History tam kalır). Main ve orkestratör çağırır.
+  - **İstemci:** `<think>` bölümleri ayıklanır; yalnızca düşünme metni dönerse ve zaman aşımında LM Studio ayar ipucu verilir.
+- **Testler:** SF-1…SF-8 (çekirdek, 182 → 190) ve H-11 (uygulama, 103 → 104). Gerçek günlük #4 çıktıları `RealModelFixtures` içine AYNEN eklendi. SF-6/SF-7'deki hedef kod ELLE yazılmıştır (model çıktısı değil); SF-7'de Reviewer sahte bir ajandır.
+- **Kırmızı kontrol:** 8 bozma yakalandı (Foreman/Planner süzgeci → H-11; bulgu süzgeci, kapsam talimatı, görev başına hafıza, think ayıklama, CWE-89 ve CWE-798 kuralları → SF-3/4/7/8).
+- **Doğrulanmayan:** Gerçek modelin yeni kurallarla PASS'e ulaşıp ulaşmadığı henüz ölçülmedi (Windows'ta yeniden çalıştırma gerekiyor). Testler Linux'ta .NET SDK 8.0.134 ile çalıştırıldı.
+- **Sürüm:** `Program.cs` SHA-256 `7595cba0…` → `8b830f5a…`; `CoreInfo` ve V-1/P-7 güncellendi.
+
 ## 0j. Gerçek model düzeltmesi 6: içerik tabanlı Reviewer + Developer tutar/oturum kuralı (qwen3.5-9b, çekirdek a8f25db1 ile cüzdan görevi #3)
 
 - **Kanıt (kullanıcının ham günlüğü):**

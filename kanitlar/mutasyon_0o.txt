@@ -1,0 +1,4 @@
+Y çit onarımı kapalı: YAKALANDI -> ['SR-4', 'SF-22']
+Z kapanmamış çitte döngü biter: YAKALANDI -> ['SF-23']
+AA oturum ipucu yok: YAKALANDI -> ['SF-22']
+AB onarım dengelemeden kabul: YAKALANDI -> ['SF-21']

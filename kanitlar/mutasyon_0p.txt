@@ -1,0 +1,4 @@
+AC gonderici aktör değil: YAKALANDI -> ['SF-24']
+AD türetilmiş değişken yok: YAKALANDI -> ['SF-24']
+AE sorgu içi bağlama yok: YAKALANDI -> ['SF-25']
+AF null kontrolü şartı yok: YAKALANDI -> ['SF-25']

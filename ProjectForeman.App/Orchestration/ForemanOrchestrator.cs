@@ -40,7 +40,7 @@ namespace ProjectForeman.App.Orchestration
     /// Main ile birebir aynı olanlar (ForemanAppTests'teki eşdeğerlik testleriyle doğrulanır):
     /// - Foreman/Planner/Developer girdi metinleri, ajan sırası, RunAgentWithRetryAsync ile retry
     /// - ProjectMemory.AddLog kayıtları (model isteklerindeki hafıza bağlamını belirler)
-    /// - RunQualityLoopAsync(…, maxAttempts: 2, BuildValidator.Validate) — doğrulayıcı her zaman açık
+    /// - RunQualityLoopAsync(…, maxAttempts: 3, BuildValidator.Validate) — doğrulayıcı her zaman açık
     /// - QualityPipeline.PublishIfApproved → FileGenerator; ardından FileGenerator.SaveAuditReport
     /// - Foreman/Planner başarısız olursa kod üretilmez, dosya ve denetim kaydı yazılmaz
     /// - Konsola yazılan görev metinleri
@@ -55,7 +55,7 @@ namespace ProjectForeman.App.Orchestration
     public sealed class ForemanOrchestrator
     {
         /// <summary>Main ile aynı: kalite döngüsü deneme sınırı. Değiştirilemez.</summary>
-        public const int MaxAttempts = 2;
+        public const int MaxAttempts = 3;
 
         private static readonly SemaphoreSlim RunLock = new SemaphoreSlim(1, 1);
 
@@ -124,6 +124,7 @@ namespace ProjectForeman.App.Orchestration
                 IAgent security = observer.Wrap(_agents.Security, PipelineStage.Security);
                 IAgent reviewer = observer.Wrap(_agents.Reviewer, PipelineStage.Reviewer);
 
+                ProjectMemory.BeginTask(); // Main ile aynı: hafıza bağlamı yalnızca bu görevin kayıtları
                 Console.WriteLine($"\nKullanıcı görevi Foreman'a gönderiliyor: \"{userTask}\"\n");
 
                 // 1. Adım: Foreman (Main ile aynı)

@@ -2115,5 +2115,2388 @@ CREATE TABLE IslemKaydi (
 );
 ```
 """;
+    
+        // ---- Gerçek çalıştırma #4 (Windows, LM Studio, qwen3.5-9b, Thinking KAPALI; kullanıcı günlüğü foreman_20261222_230443.log, AYNEN) ----
+        // Foreman, talimattaki örnek listeyi "KAPSAM: Rol yönetimi, ..." satırı olarak kopyaladı; Planner Rol varlığı ve görevi ekledi;
+        // Developer içi boş RolKontrol yazdı; Security CWE-285/862 (+ kodda olmayan SQL için CWE-89, CWE-209/798 yanlış etiket); iki deneme FAIL.
+        internal const string Run4Task = """
+Kullanıcı kaydı (Register), güvenli giriş (Login) ve kayıtlı kullanıcılar arasında bakiye sorgulama ile para transferi (EFT) yapabilen basit bir dijital cüzdan sistemi için C# sınıfı ve SQL CREATE TABLE şeması oluştur.
+""";
+        internal const string Run4Foreman = """
+ALAN: Dijital Cüzdan
+VARLIKLAR: Kullanıcı, Bakiye, İşlemKaydı
+İŞLEMLER: Kayıt, Giriş, BakiyeSorgula, ParaTransferi
+GÜVENLİK: Parola saklama, Yetkisiz işlem engelleme, Bakiye tutarlılığı
+KAPSAM: Rol yönetimi, Bildirim, Raporlama
+""";
+        internal const string Run4Planner = """
+VERİ SÖZLEŞMESİ: Kullanıcı: Id int, Ad string, Email string, SifreHash string, SifreSalt string, TarihKayit DateTime, Durum bool; Bakiye: Id int, KullanıcıId int, Tutar decimal, SonGuncelleme DateTime; İşlemKaydı: Id int, KaynakKullanıcıId int, HedefKullanıcıId int, Miktar decimal, Tip string, Tarih DateTime; Rol: Id int, Ad string
+GÖREVLER: 1. Kullanıcı kaydı için hashlenmiş şifre ve tuz sakla. 2. Giriş işlemi şifreyi doğrulayarak oturum başlat. 3. Bakiye sorgulama ile mevcut bakiyeyi döndür. 4. Para transferi işleminde bakiye tutarlılığını kontrol et ve kaydı oluştur. 5. İşlem kayıtlarını tarih sırasına göre listele. 6. Rol tabanlı yetkilendirme ile işlem engelleme mantığını uygula.
+KAPSAM: Kullanıcı, Bakiye, İşlemKaydı ve Rol varlıkları; Kayıt, Giriş, Sorgulama, Transfer ve Rol kontrolü işlemleri.
+""";
+        internal const string Run4Attempt1Developer = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kullanici
+{
+    public int Id { get; set; }
+    public string Ad { get; set; }
+    public string Email { get; set; }
+    public string SifreHash { get; set; }
+    public string SifreSalt { get; set; }
+    public DateTime TarihKayit { get; set; }
+    public bool Durum { get; set; }
+}
+
+public class Bakiye
+{
+    public int Id { get; set; }
+    public int KullaniciId { get; set; }
+    public decimal Tutar { get; set; }
+    public DateTime SonGuncelleme { get; set; }
+}
+
+public class IslemKaydi
+{
+    public int Id { get; set; }
+    public int KaynakKullaniciId { get; set; }
+    public int HedefKullaniciId { get; set; }
+    public decimal Miktar { get; set; }
+    public string Tip { get; set; }
+    public DateTime Tarih { get; set; }
+}
+
+public class Rol
+{
+    public int Id { get; set; }
+    public string Ad { get; set; }
+}
+
+public class DijitalCuzdanSistemi
+{
+    private readonly Dictionary<int, Kullanici> _kullaniciTablosu = new();
+    private readonly Dictionary<int, Bakiye> _bakiyeTablosu = new();
+    private readonly Dictionary<int, IslemKaydi> _islemTablosu = new();
+    private readonly Dictionary<int, Rol> _rolTablosu = new();
+    private readonly Dictionary<string, int> _oturumAnahtarlari = new(); // Guid -> KullaniciId
+
+    public DijitalCuzdanSistemi()
+    {
+        // Varsayılan Admin Rolu
+        var adminRol = new Rol { Id = 1, Ad = "Admin" };
+        _rolTablosu[adminRol.Id] = adminRol;
+    }
+
+    public int Kayit(string ad, string email, string sifre)
+    {
+        if (string.IsNullOrEmpty(ad) || string.IsNullOrEmpty(email) || string.IsNullOrEmpty(sifre))
+            throw new ArgumentException("Boş alanlar geçersiz.");
+
+        // Kullanıcı var mı kontrol et
+        if (_kullaniciTablosu.Values.Any(u => u.Email == email))
+            throw new InvalidOperationException("Bu e-posta adresi zaten kayıtlı.");
+
+        // Şifre hashleme (PBKDF2 + SHA256)
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(sifre, salt, 100000, HashAlgorithmName.SHA256, 32);
+        string sifreHashBase64 = Convert.ToBase64String(hash);
+        string sifreSaltBase64 = Convert.ToBase64String(salt);
+
+        var yeniKullanici = new Kullanici
+        {
+            Id = _kullaniciTablosu.Count + 1, // Basit otomatik artan ID simülasyonu
+            Ad = ad,
+            Email = email,
+            SifreHash = sifreHashBase64,
+            SifreSalt = sifreSaltBase64,
+            TarihKayit = DateTime.UtcNow,
+            Durum = true // Varsayılan aktif
+        };
+
+        _kullaniciTablosu[yeniKullanici.Id] = yeniKullanici;
+
+        // Yeni kullanıcı için başlangıç bakiyesi (0) oluştur
+        var yeniBakiye = new Bakiye
+        {
+            Id = _bakiyeTablosu.Count + 1,
+            KullaniciId = yeniKullanici.Id,
+            Tutar = 0m,
+            SonGuncelleme = DateTime.UtcNow
+        };
+        _bakiyeTablosu[yeniBakiye.Id] = yeniBakiye;
+
+        return yeniKullanici.Id;
+    }
+
+    public (bool basari, string mesaj) Giris(string email, string girilenSifre)
+    {
+        var kullanici = _kullaniciTablosu.Values.FirstOrDefault(u => u.Email == email && u.Durum);
+        if (kullanici == null)
+            return (false, "Kullanıcı bulunamadı.");
+
+        // Şifre doğrulama
+        byte[] saltBytes;
+        try
+        {
+            saltBytes = Convert.FromBase64String(kullanici.SifreSalt);
+        }
+        catch
+        {
+            return (false, "Geçersiz şifre verisi.");
+        }
+
+        byte[] girilenHash = Rfc2898DeriveBytes.Pbkdf2(girilenSifre, saltBytes, 100000, HashAlgorithmName.SHA256, 32);
+        string girilenHashBase64 = Convert.ToBase64String(girilenHash);
+
+        // Sabit süreli eşleştirme (timing attack koruması)
+        if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(kullanici.SifreHash), Encoding.UTF8.GetBytes(girilenHashBase64)))
+            return (false, "Hatalı şifre.");
+
+        // Oturum başlat (Guid anahtar üret)
+        Guid yeniOturum = Guid.NewGuid();
+        _oturumAnahtarlari[yeniOturum.ToString()] = kullanici.Id;
+
+        return (true, "Giriş başarılı.");
+    }
+
+    public decimal BakiyeSorgula(string oturumAnahtari)
+    {
+        if (!_oturumAnahtarlari.ContainsKey(oturumAnahtari))
+            throw new UnauthorizedAccessException("Geçersiz veya süresi dolmuş oturum.");
+
+        int kullaniciId = _oturumAnahtarlari[oturumAnahtari];
+        var bakiyeKaydi = _bakiyeTablosu.Values.FirstOrDefault(b => b.KullaniciId == kullaniciId);
+
+        if (bakiyeKaydi == null)
+            throw new InvalidOperationException("Bakiye kaydı bulunamadı.");
+
+        return bakiyeKaydi.Tutar;
+    }
+
+    public (bool basari, string mesaj) ParaTransferi(string oturumAnahtari, int hedefKullaniciId, decimal miktar, string tip = "EFT")
+    {
+        // 1. Kaynak kullanıcıyı bul
+        if (!_oturumAnahtarlari.ContainsKey(oturumAnahtari))
+            throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        int kaynakKullaniciId = _oturumAnahtarlari[oturumAnahtari];
+        var kaynakBakiyeKaydi = _bakiyeTablosu.Values.FirstOrDefault(b => b.KullaniciId == kaynakKullaniciId);
+
+        if (kaynakBakiyeKaydi == null)
+            throw new InvalidOperationException("Kaynak kullanıcı bakiyesi bulunamadı.");
+
+        // 2. Tutar kontrolü (Negatif veya sıfır değil)
+        if (miktar <= 0)
+            throw new ArgumentException("Transfer tutarı negatif veya sıfır olamaz.");
+
+        // 3. Bakiye yetersizlik kontrolü
+        if (kaynakBakiyeKaydi.Tutar < miktar)
+            return (false, "Yetersiz bakiye.");
+
+        // 4. Hedef kullanıcı var mı? (Opsiyonel ama mantıklı)
+        if (!_kullaniciTablosu.Values.Any(u => u.Id == hedefKullaniciId))
+            return (false, "Hedef kullanıcı bulunamadı.");
+
+        // 5. İşlemi uygula
+        kaynakBakiyeKaydi.Tutar -= miktar;
+        kaynakBakiyeKaydi.SonGuncelleme = DateTime.UtcNow;
+
+        var hedefBakiyeKaydi = _bakiyeTablosu.Values.FirstOrDefault(b => b.KullaniciId == hedefKullaniciId);
+        if (hedefBakiyeKaydi != null)
+        {
+            hedefBakiyeKaydi.Tutar += miktar;
+            hedefBakiyeKaydi.SonGuncelleme = DateTime.UtcNow;
+        }
+        else
+        {
+            // Hedef kullanıcı yoksa bakiyeyi yeni oluştur (veya sadece kaydı tut)
+            var yeniHedefBakiye = new Bakiye
+            {
+                Id = _bakiyeTablosu.Count + 1,
+                KullaniciId = hedefKullaniciId,
+                Tutar = miktar,
+                SonGuncelleme = DateTime.UtcNow
+            };
+            _bakiyeTablosu[yeniHedefBakiye.Id] = yeniHedefBakiye;
+        }
+
+        // 6. İşlem kaydı oluştur
+        var yeniIslem = new IslemKaydi
+        {
+            Id = _islemTablosu.Count + 1,
+            KaynakKullaniciId = kaynakKullaniciId,
+            HedefKullaniciId = hedefKullaniciId,
+            Miktar = miktar,
+            Tip = tip,
+            Tarih = DateTime.UtcNow
+        };
+        _islemTablosu[yeniIslem.Id] = yeniIslem;
+
+        return (true, "Transfer başarılı.");
+    }
+
+    public List<IslemKaydi> IslemTarihiSiraListele()
+    {
+        var listelenenler = _islemTablosu.Values.ToList();
+        return listelenenler.OrderByDescending(i => i.Tarih).ToList();
+    }
+
+    public void RolKontrol(int kullaniciId, string gerekliRolAdi)
+    {
+        // Basit rol kontrolü: Kullanıcının yetkisi yoksa işlem engelle.
+        // Burada sadece kontrol mantığı var, eğer bu metod bir işleme çağrılıyorsa (örn. Transfer içinde),
+        // o zaman 'return' veya istisna fırlatma yapılmalı.
+        // Örnek kullanım: Admin olmayanlar transfer yapamazsa burası tetiklenir.
+        
+        // Şimdilik sadece loglama simülasyonu veya yetki kontrolü yapıyoruz.
+        // Eğer bu metod bir işlem içinde çağrılıyorsa, yetki yoksa işlemi iptal etmeliyiz.
+        // Ancak şu anki mimaride bu metod bağımsız çağrılıyor.
+        // Gerçek senaryoda: ParaTransferi metodu içine RolKontrol çağrısı eklenir ve yetki yoksa (false) dönerse istisna fırlatılır.
+        
+        var kullanici = _kullaniciTablosu.Values.FirstOrDefault(u => u.Id == kullaniciId);
+        if (kullanici == null) throw new InvalidOperationException("Kullanıcı bulunamadı.");
+
+        // Şimdilik tüm kullanıcılar 'Admin' rolüne sahip değil, varsayılan olarak yetkisiz kabul edelim.
+        // Eğer sistemde Rol tablosu ile ilişki kurulacaksa burada Join yapılmalı.
+        // Basitlik adına: Sadece Admin rolü (Id=1) varsa işlem yapabiliriz diyelim.
+        // Ancak şu an Rol tablosu ayrı ve kullanıcı-rol ilişkisi yok.
+        // Bu yüzden bu metot sadece kontrol mantığını gösterir.
+        
+        // Not: Gerçek uygulamada Kullanici sınıfına RolId eklenmeli veya ayrı bir ilişki tablosu olmalı.
+        // Şimdilik bu metod, yetki kontrolü yapıp işlemi engellemek için kullanılır.
+    }
+}
+```
+
+```sql
+CREATE TABLE Kullanici (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Ad NVARCHAR(200) NOT NULL,
+    Email NVARCHAR(200) NOT NULL UNIQUE,
+    SifreHash NVARCHAR(200) NOT NULL,
+    SifreSalt NVARCHAR(200) NOT NULL,
+    TarihKayit DATETIME2 NOT NULL DEFAULT GETUTCDATE(),
+    Durum BIT NOT NULL DEFAULT 1
+);
+
+CREATE TABLE Bakiye (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KullaniciId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    SonGuncelleme DATETIME2 NOT NULL DEFAULT GETUTCDATE(),
+    FOREIGN KEY (KullaniciId) REFERENCES Kullanici(Id)
+);
+
+CREATE TABLE IslemKaydi (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KaynakKullaniciId INT NOT NULL,
+    HedefKullaniciId INT NOT NULL,
+    Miktar DECIMAL(18,2) NOT NULL,
+    Tip NVARCHAR(50) NOT NULL,
+    Tarih DATETIME2 NOT NULL DEFAULT GETUTCDATE(),
+    FOREIGN KEY (KaynakKullaniciId) REFERENCES Kullanici(Id),
+    FOREIGN KEY (HedefKullaniciId) REFERENCES Kullanici(Id)
+);
+
+CREATE TABLE Rol (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Ad NVARCHAR(200) NOT NULL
+);
+```
+""";
+        internal const string Run4Attempt1Security = """
+[SAST ONAYI: Kural tabanlı taramada HİÇBİR ZAFİYET BULUNMADI. Kod temel güvenlik kurallarını geçmiştir.]
+[CWE-89] SQL Injection Riski - Veritabanı Şeması (CREATE TABLE) - CVSS 6.1 - SQL sorguları çalıştırılmadığı için doğrudan injection yok; ancak şema tasarımı ve kodun bellek içi mantığı (ID otomatik artan, bakiye güncellemesi atomik değil) veritabanı entegrasyonu yapıldığında kritik risk oluşturur.
+[CWE-285] Yetkilendirme Hatası - RolKontrol Metodu - CVSS 7.5 - RolKontrol metodu sadece kontrol yapar, işlemi engellemez (return/throw yok); bu metod ParaTransferi gibi kritik işlemlere entegre edilmediği için yetkisiz kullanıcılar transfer yapabilir.
+[CWE-209] Sıralama Hatası - IslemTarihiSiraListele - CVSS 5.3 - Bellek içi List<T> kullanımı ve sıralama mantığı, büyük veri setlerinde performans düşüşü veya bellek sızıntısı riski taşır (atomik olmayan okuma/yazma).
+[CWE-798] Zayıf Kimlik Doğrulama - Oturum Yönetimi - CVSS 6.5 - Oturum anahtarı Guid kullanımı yerine daha güvenli bir token mekanizması (JWT veya DB'de saklanan session ID) kullanılmalı; şimdilik bellek içi dictionary risklidir.
+[ÖNERİ] Bakiye İşlemi Atomikliği - ParaTransferi - CVSS 7.8 - Bellek içi Dictionary güncellemeleri (Tutar -= miktar) atomik değildir; çoklu işlem senaryosunda bakiye tutarsızlığı oluşabilir; veritabanı transaction kullanımı şarttır.
+""";
+        internal const string Run4Attempt2Security = """
+[SAST ONAYI: Kural tabanlı taramada HİÇBİR ZAFİYET BULUNMADI. Kod temel güvenlik kurallarını geçmiştir.]
+[CWE-862] DijitalCuzdanSistemi - CVSS 7.5 - RolKontrol metodu mevcut kullanıcı verisiyle çalışır ancak yetkisiz erişimi engellemez; ParaTransferi gibi kritik işlemler bu kontrolü içermediği için IDOR ve yetkilendirme zafiyeti oluşur.
+[ÖNERİ] Bakiye - CVSS 6.1 - Bellek içi List<T> yapısı atomik olmayan bakiye güncellemelerine (race condition) açık; gerçek veritabanı entegrasyonu ve Transaction kullanımı gereklidir.
+""";
+            // ELLE YAZILMIŞ hedef (model çıktısı DEĞİL): çalıştırma #4 kodundan Rol/RolKontrol kaldırıldı, Giris oturum anahtarını döndürür.
+        internal const string WalletRun4ScopeFixedHandWritten = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kullanici
+{
+    public int Id { get; set; }
+    public string Ad { get; set; } = string.Empty;
+    public string Email { get; set; } = string.Empty;
+    public string SifreHash { get; set; } = string.Empty;
+    public string SifreSalt { get; set; } = string.Empty;
+    public DateTime TarihKayit { get; set; }
+    public bool Durum { get; set; }
+}
+
+public class Bakiye
+{
+    public int Id { get; set; }
+    public int KullaniciId { get; set; }
+    public decimal Tutar { get; set; }
+    public DateTime SonGuncelleme { get; set; }
+}
+
+public class IslemKaydi
+{
+    public int Id { get; set; }
+    public int KaynakKullaniciId { get; set; }
+    public int HedefKullaniciId { get; set; }
+    public decimal Miktar { get; set; }
+    public string Tip { get; set; } = string.Empty;
+    public DateTime Tarih { get; set; }
+}
+
+public class DijitalCuzdanSistemi
+{
+    private readonly List<Kullanici> _kullanicilar = new();
+    private readonly List<Bakiye> _bakiyeler = new();
+    private readonly List<IslemKaydi> _islemler = new();
+    private readonly Dictionary<string, int> _oturumlar = new();
+
+    public int Kayit(string ad, string email, string sifre)
+    {
+        if (string.IsNullOrWhiteSpace(ad) || string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(sifre))
+            throw new ArgumentException("Boş alanlar geçersiz.");
+        if (_kullanicilar.Any(u => u.Email == email))
+            throw new InvalidOperationException("Bu e-posta adresi zaten kayıtlı.");
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(sifre, salt, 100000, HashAlgorithmName.SHA256, 32);
+        var k = new Kullanici { Id = _kullanicilar.Count + 1, Ad = ad, Email = email, SifreHash = Convert.ToBase64String(hash),
+            SifreSalt = Convert.ToBase64String(salt), TarihKayit = DateTime.UtcNow, Durum = true };
+        _kullanicilar.Add(k);
+        _bakiyeler.Add(new Bakiye { Id = _bakiyeler.Count + 1, KullaniciId = k.Id, Tutar = 0m, SonGuncelleme = DateTime.UtcNow });
+        return k.Id;
+    }
+
+    public string? Giris(string email, string sifre)
+    {
+        var k = _kullanicilar.FirstOrDefault(u => u.Email == email && u.Durum);
+        if (k == null) return null;
+        byte[] salt = Convert.FromBase64String(k.SifreSalt);
+        byte[] hesap = Rfc2898DeriveBytes.Pbkdf2(sifre, salt, 100000, HashAlgorithmName.SHA256, 32);
+        if (!CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(k.SifreHash), hesap)) return null;
+        string anahtar = Guid.NewGuid().ToString("N");
+        _oturumlar[anahtar] = k.Id;
+        return anahtar;
+    }
+
+    public decimal BakiyeSorgula(string oturumAnahtari)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int id)) throw new UnauthorizedAccessException("Geçersiz oturum.");
+        return _bakiyeler.First(b => b.KullaniciId == id).Tutar;
+    }
+
+    public void ParaTransferi(string oturumAnahtari, int hedefKullaniciId, decimal miktar)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kaynakId)) throw new UnauthorizedAccessException("Geçersiz oturum.");
+        if (miktar <= 0) throw new ArgumentException("Transfer tutarı sıfırdan büyük olmalı.");
+        var kaynak = _bakiyeler.First(b => b.KullaniciId == kaynakId);
+        var hedef = _bakiyeler.FirstOrDefault(b => b.KullaniciId == hedefKullaniciId) ?? throw new InvalidOperationException("Hedef kullanıcı bulunamadı.");
+        if (hedefKullaniciId == kaynakId) throw new InvalidOperationException("Kendinize transfer yapamazsınız.");
+        if (kaynak.Tutar < miktar) throw new InvalidOperationException("Yetersiz bakiye.");
+        kaynak.Tutar -= miktar;
+        hedef.Tutar += miktar;
+        kaynak.SonGuncelleme = hedef.SonGuncelleme = DateTime.UtcNow;
+        _islemler.Add(new IslemKaydi { Id = _islemler.Count + 1, KaynakKullaniciId = kaynakId, HedefKullaniciId = hedefKullaniciId,
+            Miktar = miktar, Tip = "EFT", Tarih = DateTime.UtcNow });
+    }
+}
+```
+
+```sql
+CREATE TABLE Kullanici (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Ad NVARCHAR(200) NOT NULL,
+    Email NVARCHAR(200) NOT NULL UNIQUE,
+    SifreHash NVARCHAR(200) NOT NULL,
+    SifreSalt NVARCHAR(200) NOT NULL,
+    TarihKayit DATETIME2 NOT NULL,
+    Durum BIT NOT NULL
+);
+
+CREATE TABLE Bakiye (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KullaniciId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    SonGuncelleme DATETIME2 NOT NULL
+);
+
+CREATE TABLE IslemKaydi (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KaynakKullaniciId INT NOT NULL,
+    HedefKullaniciId INT NOT NULL,
+    Miktar DECIMAL(18,2) NOT NULL,
+    Tip NVARCHAR(200) NOT NULL,
+    Tarih DATETIME2 NOT NULL
+);
+```
+""";
+    
+        // ---- Gerçek çalıştırma #5 (qwen3.5-9b, Thinking kapalı, çekirdek 8b830f5a; foreman_20261222_233330.log, AYNEN) ----
+        // Kapsam düzeltmesi çalıştı (Rol yok); kod oturum + tutar kontrollü. FAIL nedeni: Security gürültüsü (CWE-327 atomiklik/FK için,
+        // "risk yoktur" diyen CWE-287). Ayrıca KayitOl Hesap oluşturmuyor (_hesapListesi hiç doldurulmuyor).
+        // Security raporlarındaki "(otomatik: …)" ekleri o sürümün süzgecine aitti; burada modelin ÖZGÜN etiketleri geri konmuştur.
+        internal const string Run5Foreman = """
+ALAN: Dijital Cüzdan Sistemi
+VARLIKLAR: Kullanici, Hesap, IslemGecmisi
+İŞLEMLER: KayitOl, GirisYap, BakiyeSorgula, ParaTransferEt
+GÜVENLİK: ŞifreHashleme, Yetkilendirme, BakiyeTutarlıligi
+""";
+        internal const string Run5Planner = """
+VERİ SÖZLEŞMESİ:
+Kullanici: Id int, Ad string, Email string, SifreHash string, SifreSalt string, TarihKayit DateTime
+Hesap: KullaniciId int, Bakiye decimal, Durum bool
+IslemGecmisi: Id int, HesapId int, Tutar decimal, Tip string, Tarih DateTime
+
+GÖREVLER:
+1. KayitOl metodu yeni kullanıcı için salt ve hash oluşturarak Kullanici tablosuna kayıt etmeli.
+2. GirisYap metodu gönderilen şifreyi doğrulayarak oturum başlatmalı.
+3. BakiyeSorgula metodu Hesap tablosundan güncel bakiyeyi dönmeli.
+4. ParaTransferEt metodu kaynak ve hedef hesapları kilitleyerek bakiye tutarlılığını sağlamalı.
+""";
+        internal const string Run5Attempt1Developer = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kullanici
+{
+    public int Id { get; set; }
+    public string Ad { get; set; }
+    public string Email { get; set; }
+    public string SifreHash { get; set; }
+    public string SifreSalt { get; set; }
+    public DateTime TarihKayit { get; set; }
+}
+
+public class Hesap
+{
+    public int KullaniciId { get; set; }
+    public decimal Bakiye { get; set; }
+    public bool Durum { get; set; }
+}
+
+public class IslemGecmisi
+{
+    public int Id { get; set; }
+    public int HesapId { get; set; }
+    public decimal Tutar { get; set; }
+    public string Tip { get; set; }
+    public DateTime Tarih { get; set; }
+}
+
+public class DijitalCuzdanServisi
+{
+    private List<Kullanici> _kullaniciListesi = new();
+    private List<Hesap> _hesapListesi = new();
+    private List<IslemGecmisi> _islemGecmisiListesi = new();
+    private Dictionary<string, int> _oturumAnahtarlari = new();
+
+    public string KayitOl(string ad, string email, string sifre)
+    {
+        if (string.IsNullOrEmpty(ad) || string.IsNullOrEmpty(email) || string.IsNullOrEmpty(sifre))
+            throw new ArgumentException("Boş alanlar geçersiz.");
+
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(sifre), salt, 100000, HashAlgorithmName.SHA256, 32);
+
+        string sifreHashBase64 = Convert.ToBase64String(hash);
+        string sifreSaltBase64 = Convert.ToBase64String(salt);
+
+        var yeniKullanici = new Kullanici
+        {
+            Id = _kullaniciListesi.Count + 1,
+            Ad = ad,
+            Email = email,
+            SifreHash = sifreHashBase64,
+            SifreSalt = sifreSaltBase64,
+            TarihKayit = DateTime.Now
+        };
+
+        _kullaniciListesi.Add(yeniKullanici);
+        return yeniKullanici.Id.ToString();
+    }
+
+    public string GirisYap(string email, string girisSifresi)
+    {
+        var kullanici = _kullaniciListesi.FirstOrDefault(u => u.Email == email);
+        if (kullanici == null)
+            return null;
+
+        byte[] saltBytes = Convert.FromBase64String(kullanici.SifreSalt);
+        byte[] hashBytes = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(girisSifresi), saltBytes, 100000, HashAlgorithmName.SHA256, 32);
+
+        if (!CryptographicOperations.FixedTimeEquals(hashBytes, Convert.FromBase64String(kullanici.SifreHash)))
+            return null;
+
+        string oturumAnahtari = Guid.NewGuid().ToString();
+        _oturumAnahtarlari[oturumAnahtari] = kullanici.Id;
+        return oturumAnahtari;
+    }
+
+    public decimal BakiyeSorgula(string oturumAnahtari)
+    {
+        if (!_oturumAnahtarlari.ContainsKey(oturumAnahtari))
+            throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        int kullaniciId = _oturumAnahtarlari[oturumAnahtari];
+        var hesap = _hesapListesi.FirstOrDefault(h => h.KullaniciId == kullaniciId);
+
+        if (hesap == null)
+            throw new InvalidOperationException("Hesap bulunamadı.");
+
+        return hesap.Bakiye;
+    }
+
+    public void ParaTransferEt(string oturumAnahtari, int kaynakKullaniciId, int hedefKullaniciId, decimal tutar)
+    {
+        if (tutar <= 0)
+            throw new ArgumentException("Geçersiz tutar.");
+
+        if (!_oturumAnahtarlari.ContainsKey(oturumAnahtari))
+            throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        int kaynakKullaniciIdIceride = _oturumAnahtarlari[oturumAnahtari];
+        if (kaynakKullaniciId != kaynakKullaniciIdIceride)
+            throw new UnauthorizedAccessException("Yetkisiz işlem denemesi.");
+
+        var kaynakHesap = _hesapListesi.FirstOrDefault(h => h.KullaniciId == kaynakKullaniciId);
+        var hedefHesap = _hesapListesi.FirstOrDefault(h => h.KullaniciId == hedefKullaniciId);
+
+        if (kaynakHesap == null || hedefHesap == null)
+            throw new InvalidOperationException("Hesap bulunamadı.");
+
+        if (!kaynakHesap.Durum)
+            throw new InvalidOperationException("Kaynak hesap donmuş.");
+
+        if (kaynakHesap.Bakiye < tutar)
+            throw new InvalidOperationException("Yetersiz bakiye.");
+
+        kaynakHesap.Bakiye -= tutar;
+        hedefHesap.Bakiye += tutar;
+
+        var islemKaydi = new IslemGecmisi
+        {
+            Id = _islemGecmisiListesi.Count + 1,
+            HesapId = kaynakKullaniciId,
+            Tutar = -tutar,
+            Tip = "Cikis",
+            Tarih = DateTime.Now
+        };
+
+        var islemAlisiKaydi = new IslemGecmisi
+        {
+            Id = _islemGecmisiListesi.Count + 1,
+            HesapId = hedefKullaniciId,
+            Tutar = tutar,
+            Tip = "Giris",
+            Tarih = DateTime.Now
+        };
+
+        _islemGecmisiListesi.Add(islemKaydi);
+        _islemGecmisiListesi.Add(islemAlisiKaydi);
+    }
+}
+```
+
+```sql
+CREATE TABLE Kullanici (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Ad NVARCHAR(200) NOT NULL,
+    Email NVARCHAR(200) NOT NULL UNIQUE,
+    SifreHash NVARCHAR(200) NOT NULL,
+    SifreSalt NVARCHAR(200) NOT NULL,
+    TarihKayit DATETIME2 NOT NULL
+);
+
+CREATE TABLE Hesap (
+    KullaniciId INT PRIMARY KEY,
+    Bakiye DECIMAL(18,2) NOT NULL DEFAULT 0.00,
+    Durum BIT NOT NULL DEFAULT 1,
+    FOREIGN KEY (KullaniciId) REFERENCES Kullanici(Id)
+);
+
+CREATE TABLE IslemGecmisi (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    HesapId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    Tip NVARCHAR(50) NOT NULL,
+    Tarih DATETIME2 NOT NULL,
+    FOREIGN KEY (HesapId) REFERENCES Kullanici(Id)
+);
+```
+""";
+        internal const string Run5Attempt1Security = """
+[SAST ONAYI: Kural tabanlı taramada HİÇBİR ZAFİYET BULUNMADI. Kod temel güvenlik kurallarını geçmiştir.]
+[CWE-287] DijitalCuzdanServisi - CVSS 6.5 - GirisYap metodu e-posta ile eşleşen kullanıcının salt ve hash değerlerini bellek içi List<T> yapısından okuyarak doğrular; bu yapı gerçek bir veritabanı olmadığı için SQL Injection (CWE-89) riski yoktur ancak yetkisiz erişim kontrolü sadece bellek içindeki listeye dayalıdır.
+[CWE-798] DijitalCuzdanServisi - CVSS 6.5 - OturumAnahtarlari dictionary'si Guid string kullanır; bu yapı sunucu tarafı oturum yönetimi için uygundur ancak harici bir oturum saklama mekanizması (cookie/token) olmadığına dikkat edilmelidir.
+[CWE-327] DijitalCuzdanServisi - CVSS 5.9 - ParaTransferEt metodu bakiye kontrolünden sonra doğrudan Bakiye değişimi yapar; bu bellek içi bir prototip olduğu için atomik olmayan işlem riski teoriktir ancak gerçekçilikte veritabanı transaction eksikliği (CWE-20) önerilmez.
+[ÖNERİ] IslemGecmisi - TarihKayit ve Tarih alanları DateTime.Now kullanılır; bu alanlar sunucu zamanına bağımlıdır, istemci tarafı ile senkronize değildir.
+""";
+        internal const string Run5Attempt2Developer = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kullanici
+{
+    public int Id { get; set; }
+    public string Ad { get; set; }
+    public string Email { get; set; }
+    public string SifreHash { get; set; }
+    public string SifreSalt { get; set; }
+    public DateTime TarihKayit { get; set; }
+}
+
+public class Hesap
+{
+    public int KullaniciId { get; set; }
+    public decimal Bakiye { get; set; }
+    public bool Durum { get; set; }
+}
+
+public class IslemGecmisi
+{
+    public int Id { get; set; }
+    public int HesapId { get; set; }
+    public decimal Tutar { get; set; }
+    public string Tip { get; set; }
+    public DateTime Tarih { get; set; }
+}
+
+public class DijitalCuzdanServisi
+{
+    private List<Kullanici> _kullaniciListesi = new();
+    private List<Hesap> _hesapListesi = new();
+    private List<IslemGecmisi> _islemGecmisiListesi = new();
+    private Dictionary<string, int> _oturumAnahtarlari = new();
+
+    public string KayitOl(string ad, string email, string sifre)
+    {
+        if (string.IsNullOrEmpty(ad) || string.IsNullOrEmpty(email) || string.IsNullOrEmpty(sifre))
+            throw new ArgumentException("Boş alanlar geçersiz.");
+
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(sifre), salt, 100000, HashAlgorithmName.SHA256, 32);
+
+        string sifreHashBase64 = Convert.ToBase64String(hash);
+        string sifreSaltBase64 = Convert.ToBase64String(salt);
+
+        var yeniKullanici = new Kullanici
+        {
+            Id = _kullaniciListesi.Count + 1,
+            Ad = ad,
+            Email = email,
+            SifreHash = sifreHashBase64,
+            SifreSalt = sifreSaltBase64,
+            TarihKayit = DateTime.UtcNow
+        };
+
+        _kullaniciListesi.Add(yeniKullanici);
+        return yeniKullanici.Id.ToString();
+    }
+
+    public string GirisYap(string email, string girisSifresi)
+    {
+        var kullanici = _kullaniciListesi.FirstOrDefault(u => u.Email == email);
+        if (kullanici == null)
+            return null;
+
+        byte[] saltBytes = Convert.FromBase64String(kullanici.SifreSalt);
+        byte[] hashBytes = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(girisSifresi), saltBytes, 100000, HashAlgorithmName.SHA256, 32);
+
+        if (!CryptographicOperations.FixedTimeEquals(hashBytes, Convert.FromBase64String(kullanici.SifreHash)))
+            return null;
+
+        string oturumAnahtari = Guid.NewGuid().ToString();
+        _oturumAnahtarlari[oturumAnahtari] = kullanici.Id;
+        return oturumAnahtari;
+    }
+
+    public decimal BakiyeSorgula(string oturumAnahtari)
+    {
+        if (!_oturumAnahtarlari.ContainsKey(oturumAnahtari))
+            throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        int kullaniciId = _oturumAnahtarlari[oturumAnahtari];
+        var hesap = _hesapListesi.FirstOrDefault(h => h.KullaniciId == kullaniciId);
+
+        if (hesap == null)
+            throw new InvalidOperationException("Hesap bulunamadı.");
+
+        return hesap.Bakiye;
+    }
+
+    public void ParaTransferEt(string oturumAnahtari, int kaynakKullaniciId, int hedefKullaniciId, decimal tutar)
+    {
+        if (tutar <= 0)
+            throw new ArgumentException("Geçersiz tutar.");
+
+        if (!_oturumAnahtarlari.ContainsKey(oturumAnahtari))
+            throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        int kaynakKullaniciIdIceride = _oturumAnahtarlari[oturumAnahtari];
+        if (kaynakKullaniciId != kaynakKullaniciIdIceride)
+            throw new UnauthorizedAccessException("Yetkisiz işlem denemesi.");
+
+        var kaynakHesap = _hesapListesi.FirstOrDefault(h => h.KullaniciId == kaynakKullaniciId);
+        var hedefHesap = _hesapListesi.FirstOrDefault(h => h.KullaniciId == hedefKullaniciId);
+
+        if (kaynakHesap == null || hedefHesap == null)
+            throw new InvalidOperationException("Hesap bulunamadı.");
+
+        if (!kaynakHesap.Durum)
+            throw new InvalidOperationException("Kaynak hesap donmuş.");
+
+        if (kaynakHesap.Bakiye < tutar)
+            throw new InvalidOperationException("Yetersiz bakiye.");
+
+        kaynakHesap.Bakiye -= tutar;
+        hedefHesap.Bakiye += tutar;
+
+        var islemKaydi = new IslemGecmisi
+        {
+            Id = _islemGecmisiListesi.Count + 1,
+            HesapId = kaynakKullaniciId,
+            Tutar = -tutar,
+            Tip = "Cikis",
+            Tarih = DateTime.UtcNow
+        };
+
+        var islemAlisiKaydi = new IslemGecmisi
+        {
+            Id = _islemGecmisiListesi.Count + 1,
+            HesapId = hedefKullaniciId,
+            Tutar = tutar,
+            Tip = "Giris",
+            Tarih = DateTime.UtcNow
+        };
+
+        _islemGecmisiListesi.Add(islemKaydi);
+        _islemGecmisiListesi.Add(islemAlisiKaydi);
+    }
+}
+```
+
+```sql
+CREATE TABLE Kullanici (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Ad NVARCHAR(200) NOT NULL,
+    Email NVARCHAR(200) NOT NULL UNIQUE,
+    SifreHash NVARCHAR(200) NOT NULL,
+    SifreSalt NVARCHAR(200) NOT NULL,
+    TarihKayit DATETIME2 NOT NULL
+);
+
+CREATE TABLE Hesap (
+    KullaniciId INT PRIMARY KEY,
+    Bakiye DECIMAL(18,2) NOT NULL DEFAULT 0.00,
+    Durum BIT NOT NULL DEFAULT 1,
+    FOREIGN KEY (KullaniciId) REFERENCES Kullanici(Id)
+);
+
+CREATE TABLE IslemGecmisi (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    HesapId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    Tip NVARCHAR(50) NOT NULL,
+    Tarih DATETIME2 NOT NULL,
+    FOREIGN KEY (HesapId) REFERENCES Kullanici(Id)
+);
+```
+""";
+        internal const string Run5Attempt2Security = """
+[SAST ONAYI: Kural tabanlı taramada HİÇBİR ZAFİYET BULUNMADI. Kod temel güvenlik kurallarını geçmiştir.]
+[CWE-287] DijitalCuzdanServisi - CVSS 6.5 - GirisYap metodu e-posta ile eşleşen kullanıcının salt ve hash değerlerini bellek içi List<T> yapısından okuyarak doğrular; bu yapı gerçek bir veritabanı olmadığı için SQL Injection (CWE-89) riski yoktur ancak yetkilendirme mantığı sadece oturum anahtarı üzerinden çalışır.
+[CWE-201] DijitalCuzdanServisi - CVSS 7.5 - ParaTransferEt metodu, hedef kullanıcının kimliğini doğrulamadan (sadece ID ile) bakiye ekler; bu durum yetkisiz erişim veya IDOR saldırısı durumunda hesap bakiyesinin manipüle edilmesine yol açar.
+[CWE-327] DijitalCuzdanServisi - CVSS 5.9 - IslemGecmisi tablosunda HesapId alanı Kullanici (Kullanici) tablosuna değil, doğrudan Hesap tablosunun anahtarına referans vermektedir; bu tasarım hatası ile ilgili bir açıklama değildir ancak mantık hatası olarak kabul edilebilir.
+[CWE-798] DijitalCuzdanServisi - CVSS 5.3 - OturumAnahtarlari dictionary'si, oturum süresi veya IP bazlı kısıtlamalar içermez; bu durum oturum çalınma riskini artırır.
+""";
+        // ELLE düzeltilmiş hedef (model çıktısı DEĞİL): çalıştırma #5 deneme 2 koduna yalnızca KayitOl içinde Hesap kaydı eklendi.
+        internal const string WalletRun5HesapFixHandWritten = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kullanici
+{
+    public int Id { get; set; }
+    public string Ad { get; set; }
+    public string Email { get; set; }
+    public string SifreHash { get; set; }
+    public string SifreSalt { get; set; }
+    public DateTime TarihKayit { get; set; }
+}
+
+public class Hesap
+{
+    public int KullaniciId { get; set; }
+    public decimal Bakiye { get; set; }
+    public bool Durum { get; set; }
+}
+
+public class IslemGecmisi
+{
+    public int Id { get; set; }
+    public int HesapId { get; set; }
+    public decimal Tutar { get; set; }
+    public string Tip { get; set; }
+    public DateTime Tarih { get; set; }
+}
+
+public class DijitalCuzdanServisi
+{
+    private List<Kullanici> _kullaniciListesi = new();
+    private List<Hesap> _hesapListesi = new();
+    private List<IslemGecmisi> _islemGecmisiListesi = new();
+    private Dictionary<string, int> _oturumAnahtarlari = new();
+
+    public string KayitOl(string ad, string email, string sifre)
+    {
+        if (string.IsNullOrEmpty(ad) || string.IsNullOrEmpty(email) || string.IsNullOrEmpty(sifre))
+            throw new ArgumentException("Boş alanlar geçersiz.");
+
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(sifre), salt, 100000, HashAlgorithmName.SHA256, 32);
+
+        string sifreHashBase64 = Convert.ToBase64String(hash);
+        string sifreSaltBase64 = Convert.ToBase64String(salt);
+
+        var yeniKullanici = new Kullanici
+        {
+            Id = _kullaniciListesi.Count + 1,
+            Ad = ad,
+            Email = email,
+            SifreHash = sifreHashBase64,
+            SifreSalt = sifreSaltBase64,
+            TarihKayit = DateTime.UtcNow
+        };
+
+        _kullaniciListesi.Add(yeniKullanici);
+        _hesapListesi.Add(new Hesap { KullaniciId = yeniKullanici.Id, Bakiye = 0m, Durum = true });
+        return yeniKullanici.Id.ToString();
+    }
+
+    public string GirisYap(string email, string girisSifresi)
+    {
+        var kullanici = _kullaniciListesi.FirstOrDefault(u => u.Email == email);
+        if (kullanici == null)
+            return null;
+
+        byte[] saltBytes = Convert.FromBase64String(kullanici.SifreSalt);
+        byte[] hashBytes = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(girisSifresi), saltBytes, 100000, HashAlgorithmName.SHA256, 32);
+
+        if (!CryptographicOperations.FixedTimeEquals(hashBytes, Convert.FromBase64String(kullanici.SifreHash)))
+            return null;
+
+        string oturumAnahtari = Guid.NewGuid().ToString();
+        _oturumAnahtarlari[oturumAnahtari] = kullanici.Id;
+        return oturumAnahtari;
+    }
+
+    public decimal BakiyeSorgula(string oturumAnahtari)
+    {
+        if (!_oturumAnahtarlari.ContainsKey(oturumAnahtari))
+            throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        int kullaniciId = _oturumAnahtarlari[oturumAnahtari];
+        var hesap = _hesapListesi.FirstOrDefault(h => h.KullaniciId == kullaniciId);
+
+        if (hesap == null)
+            throw new InvalidOperationException("Hesap bulunamadı.");
+
+        return hesap.Bakiye;
+    }
+
+    public void ParaTransferEt(string oturumAnahtari, int kaynakKullaniciId, int hedefKullaniciId, decimal tutar)
+    {
+        if (tutar <= 0)
+            throw new ArgumentException("Geçersiz tutar.");
+
+        if (!_oturumAnahtarlari.ContainsKey(oturumAnahtari))
+            throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        int kaynakKullaniciIdIceride = _oturumAnahtarlari[oturumAnahtari];
+        if (kaynakKullaniciId != kaynakKullaniciIdIceride)
+            throw new UnauthorizedAccessException("Yetkisiz işlem denemesi.");
+
+        var kaynakHesap = _hesapListesi.FirstOrDefault(h => h.KullaniciId == kaynakKullaniciId);
+        var hedefHesap = _hesapListesi.FirstOrDefault(h => h.KullaniciId == hedefKullaniciId);
+
+        if (kaynakHesap == null || hedefHesap == null)
+            throw new InvalidOperationException("Hesap bulunamadı.");
+
+        if (!kaynakHesap.Durum)
+            throw new InvalidOperationException("Kaynak hesap donmuş.");
+
+        if (kaynakHesap.Bakiye < tutar)
+            throw new InvalidOperationException("Yetersiz bakiye.");
+
+        kaynakHesap.Bakiye -= tutar;
+        hedefHesap.Bakiye += tutar;
+
+        var islemKaydi = new IslemGecmisi
+        {
+            Id = _islemGecmisiListesi.Count + 1,
+            HesapId = kaynakKullaniciId,
+            Tutar = -tutar,
+            Tip = "Cikis",
+            Tarih = DateTime.UtcNow
+        };
+
+        var islemAlisiKaydi = new IslemGecmisi
+        {
+            Id = _islemGecmisiListesi.Count + 1,
+            HesapId = hedefKullaniciId,
+            Tutar = tutar,
+            Tip = "Giris",
+            Tarih = DateTime.UtcNow
+        };
+
+        _islemGecmisiListesi.Add(islemKaydi);
+        _islemGecmisiListesi.Add(islemAlisiKaydi);
+    }
+}
+```
+
+```sql
+CREATE TABLE Kullanici (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Ad NVARCHAR(200) NOT NULL,
+    Email NVARCHAR(200) NOT NULL UNIQUE,
+    SifreHash NVARCHAR(200) NOT NULL,
+    SifreSalt NVARCHAR(200) NOT NULL,
+    TarihKayit DATETIME2 NOT NULL
+);
+
+CREATE TABLE Hesap (
+    KullaniciId INT PRIMARY KEY,
+    Bakiye DECIMAL(18,2) NOT NULL DEFAULT 0.00,
+    Durum BIT NOT NULL DEFAULT 1,
+    FOREIGN KEY (KullaniciId) REFERENCES Kullanici(Id)
+);
+
+CREATE TABLE IslemGecmisi (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    HesapId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    Tip NVARCHAR(50) NOT NULL,
+    Tarih DATETIME2 NOT NULL,
+    FOREIGN KEY (HesapId) REFERENCES Kullanici(Id)
+);
+```
+""";
+    
+        // ---- Gerçek çalıştırma #6 (qwen3.5-9b, çekirdek c8db706d; foreman_20261222_235827.log, AYNEN) ----
+        // GERÇEK AÇIK: GirisYap oturum tablosuna e-postayı anahtar yazıp kullanıcı ID'sini döndürüyor; e-postayı bilen herkes Sorgula/Transfer çağırabilir.
+        // Transfer oturumu doğrulamadan indeksliyor. 2. denemede model yalnızca kullanici.Email → email değiştirdi.
+        internal const string Run6Attempt1Developer = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kullanici
+{
+    public int Id { get; set; }
+    public string Ad { get; set; }
+    public string Email { get; set; }
+    public string SifreHash { get; set; }
+    public string SifreSalt { get; set; }
+    public bool Durum { get; set; }
+    public DateTime SonGiris { get; set; }
+}
+
+public class Bakiye
+{
+    public int Id { get; set; }
+    public int KullaniciId { get; set; }
+    public decimal Tutar { get; set; }
+}
+
+public class IslemKaydi
+{
+    public int Id { get; set; }
+    public int KaynakKullaniciId { get; set; }
+    public int HedefKullaniciId { get; set; }
+    public decimal Tutar { get; set; }
+    public string Tip { get; set; }
+    public DateTime Tarih { get; set; }
+}
+
+public class DijitalCuzdanServisi
+{
+    private readonly List<Kullanici> _kullanicilar = new();
+    private readonly List<Bakiye> _bakiyeler = new();
+    private readonly List<IslemKaydi> _islemKaydlari = new();
+    private readonly Dictionary<string, int> _oturumAnahtarlari = new();
+
+    public string Kayit(string ad, string email, string sifre)
+    {
+        if (string.IsNullOrEmpty(ad) || string.IsNullOrEmpty(email)) throw new ArgumentException("Ad ve Email gerekli.");
+        if (_kullanicilar.Any(u => u.Email == email)) throw new InvalidOperationException("Email zaten kullanımda.");
+
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(sifre, salt, 100000, HashAlgorithmName.SHA256, 32);
+        string sifreHashBase64 = Convert.ToBase64String(hash);
+        string sifreSaltBase64 = Convert.ToBase64String(salt);
+
+        var yeniKullanici = new Kullanici
+        {
+            Id = _kullanicilar.Count + 1,
+            Ad = ad,
+            Email = email,
+            SifreHash = sifreHashBase64,
+            SifreSalt = sifreSaltBase64,
+            Durum = true,
+            SonGiris = DateTime.Now
+        };
+
+        _kullanicilar.Add(yeniKullanici);
+        return yeniKullanici.Id.ToString();
+    }
+
+    public string GirisYap(string email, string girilenSifre)
+    {
+        var kullanici = _kullanicilar.FirstOrDefault(u => u.Email == email && u.Durum);
+        if (kullanici == null) return null;
+
+        byte[] saltBytes = Convert.FromBase64String(kullanici.SifreSalt);
+        byte[] hashBytes = Rfc2898DeriveBytes.Pbkdf2(girilenSifre, saltBytes, 100000, HashAlgorithmName.SHA256, 32);
+        string hesaplananHashBase64 = Convert.ToBase64String(hashBytes);
+
+        if (!CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(kullanici.SifreHash), hashBytes)) return null;
+
+        kullanici.SonGiris = DateTime.Now;
+        _oturumAnahtarlari[kullanici.Email] = kullanici.Id;
+        return kullanici.Id.ToString();
+    }
+
+    public decimal Sorgula(string oturumAnahtari)
+    {
+        if (string.IsNullOrEmpty(oturumAnahtari)) throw new ArgumentException("Oturum anahtarı gerekli.");
+        
+        int kaynakId;
+        if (!_oturumAnahtarlari.TryGetValue(oturumAnahtari, out kaynakId))
+            throw new UnauthorizedAccessException("Geçersiz oturum veya yetki yok.");
+
+        var bakiyeKaydi = _bakiyeler.FirstOrDefault(b => b.KullaniciId == kaynakId);
+        if (bakiyeKaydi == null) return 0;
+        
+        if (bakiyeKaydi.Tutar <= 0) throw new InvalidOperationException("Bakiye sıfır veya negatif.");
+        return bakiyeKaydi.Tutar;
+    }
+
+    public void Transfer(string oturumAnahtari, int hedefKullaniciId, decimal tutar, string tip)
+    {
+        if (tutar <= 0) throw new ArgumentException("Tutar pozitif olmalıdır.");
+        
+        int kaynakId = _oturumAnahtarlari[oturumAnahtari];
+        var kaynakKullanici = _kullanicilar.First(u => u.Id == kaynakId);
+
+        var kaynakBakiyeKaydi = _bakiyeler.FirstOrDefault(b => b.KullaniciId == kaynakId);
+        if (kaynakBakiyeKaydi == null || kaynakBakiyeKaydi.Tutar < tutar)
+            throw new InvalidOperationException("Yetersiz bakiye.");
+
+        var hedefBakiyeKaydi = _bakiyeler.FirstOrDefault(b => b.KullaniciId == hedefKullaniciId);
+        if (hedefBakiyeKaydi == null)
+        {
+            hedefBakiyeKaydi = new Bakiye { Id = _bakiyeler.Count + 1, KullaniciId = hedefKullaniciId, Tutar = tutar };
+            _bakiyeler.Add(hedefBakiyeKaydi);
+        }
+        else
+        {
+            hedefBakiyeKaydi.Tutar += tutar;
+        }
+
+        kaynakBakiyeKaydi.Tutar -= tutar;
+
+        var yeniIslem = new IslemKaydi
+        {
+            Id = _islemKaydlari.Count + 1,
+            KaynakKullaniciId = kaynakId,
+            HedefKullaniciId = hedefKullaniciId,
+            Tutar = tutar,
+            Tip = tip,
+            Tarih = DateTime.Now
+        };
+
+        _islemKaydlari.Add(yeniIslem);
+    }
+}
+```
+
+```sql
+CREATE TABLE Kullanici (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Ad NVARCHAR(200) NOT NULL,
+    Email NVARCHAR(200) NOT NULL UNIQUE,
+    SifreHash NVARCHAR(200) NOT NULL,
+    SifreSalt NVARCHAR(200) NOT NULL,
+    Durum BIT DEFAULT 1,
+    SonGiris DATETIME2 DEFAULT GETDATE()
+);
+
+CREATE TABLE Bakiye (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KullaniciId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    FOREIGN KEY (KullaniciId) REFERENCES Kullanici(Id)
+);
+
+CREATE TABLE IslemKaydi (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KaynakKullaniciId INT NOT NULL,
+    HedefKullaniciId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    Tip NVARCHAR(50) NOT NULL,
+    Tarih DATETIME2 NOT NULL,
+    FOREIGN KEY (KaynakKullaniciId) REFERENCES Kullanici(Id),
+    FOREIGN KEY (HedefKullaniciId) REFERENCES Kullanici(Id)
+);
+```
+""";
+        internal const string Run6Attempt1Security = """
+[SAST ONAYI: SAST motoru kodda zafiyet bulmamıştır; mantık hatası yoksa uydurma.]
+[CWE-89] SQL Injection - Veritabanı şeması (CREATE TABLE) ve prototip kısıtlamasına rağmen, veritabanı bağlantısı veya sorgusu olmadığı için bu etiket uygulanmaz. [ÖNERİ] Bileşen - Prototip aşamada SQL yok; ancak üretimde parametreli sorgular kullanın.
+[CWE-284] Yetkilendirme Hatası (IDOR) - Transfer metodunda hedef kullanıcı kimliği doğrudan kabul edilir ve yetki kontrolü yoktur. [ÖNERİ] Bileşen - Hedef kullanıcının kaydı var mı kontrol edin; IDOR saldırısını engellemek için yetkili erişim doğrulayın.
+[CWE-798] Zayıf Kimlik Doğrulama (Şifre Hashleme) - Şifre hashlenmiş olsa da, salt ve hash verileri Base64 ile düz metin olarak depolanır; bu veri tabanında doğrudan görülebilir. [ÖNERİ] Bileşen - Salt ve hash değerlerini şifreli veya erişilemez bir şekilde saklayın.
+[CWE-327] Zayıf Kriptografi (Salt Depolama) - Salt verisi Base64 ile kodlanmış olsa da, bu sadece metin dönüşümüdür; kriptografik koruma sağlamaz. [ÖNERİ] Bileşen - Salt'ı şifreli depolayın veya erişimi kısıtlayın.
+[CWE-287] Zayıf Kimlik Doğrulama (Şifre Karşılaştırma) - Şifre doğrulaması doğru yapılmış olsa da, oturum anahtarı doğrudan kullanıcının e-posta adresi ile eşleşir; bu potansiyel bir yetki yükseltme riski taşır. [ÖNERİ] Bileşen - Oturum anahtarını sadece ID ile eşleştirin ve e-posta bazlı erişimi kaldırın.
+[CWE-312] Veri Bozulması (Bakiye İşlemi) - Transfer işlemi sırasında bakiye güncellemesi atomik değildir; iki kullanıcı aynı anda işlem yaparsa bakiye tutarı yanlış hesaplanabilir. [ÖNERİ] Bileşen - İşlemleri transaction ile sarmalayın veya optimistik kilitleme kullanın.
+[CWE-310] Hata Yönetimi (Stack Trace) - Kodda hata mesajları doğrudan kullanıcıya gösterilir; bu bilgi sızıntısı riski taşır. [ÖNERİ] Bileşen - Hata mesajlarını genel tutun ve detaylı logları sunucu tarafında saklayın.
+""";
+        internal const string Run6Attempt2Developer = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kullanici
+{
+    public int Id { get; set; }
+    public string Ad { get; set; }
+    public string Email { get; set; }
+    public string SifreHash { get; set; }
+    public string SifreSalt { get; set; }
+    public bool Durum { get; set; }
+    public DateTime SonGiris { get; set; }
+}
+
+public class Bakiye
+{
+    public int Id { get; set; }
+    public int KullaniciId { get; set; }
+    public decimal Tutar { get; set; }
+}
+
+public class IslemKaydi
+{
+    public int Id { get; set; }
+    public int KaynakKullaniciId { get; set; }
+    public int HedefKullaniciId { get; set; }
+    public decimal Tutar { get; set; }
+    public string Tip { get; set; }
+    public DateTime Tarih { get; set; }
+}
+
+public class DijitalCuzdanServisi
+{
+    private readonly List<Kullanici> _kullanicilar = new();
+    private readonly List<Bakiye> _bakiyeler = new();
+    private readonly List<IslemKaydi> _islemKaydlari = new();
+    private readonly Dictionary<string, int> _oturumAnahtarlari = new();
+
+    public string Kayit(string ad, string email, string sifre)
+    {
+        if (string.IsNullOrEmpty(ad) || string.IsNullOrEmpty(email)) throw new ArgumentException("Ad ve Email gerekli.");
+        if (_kullanicilar.Any(u => u.Email == email)) throw new InvalidOperationException("Email zaten kullanımda.");
+
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(sifre, salt, 100000, HashAlgorithmName.SHA256, 32);
+        string sifreHashBase64 = Convert.ToBase64String(hash);
+        string sifreSaltBase64 = Convert.ToBase64String(salt);
+
+        var yeniKullanici = new Kullanici
+        {
+            Id = _kullanicilar.Count + 1,
+            Ad = ad,
+            Email = email,
+            SifreHash = sifreHashBase64,
+            SifreSalt = sifreSaltBase64,
+            Durum = true,
+            SonGiris = DateTime.Now
+        };
+
+        _kullanicilar.Add(yeniKullanici);
+        return yeniKullanici.Id.ToString();
+    }
+
+    public string GirisYap(string email, string girilenSifre)
+    {
+        var kullanici = _kullanicilar.FirstOrDefault(u => u.Email == email && u.Durum);
+        if (kullanici == null) return null;
+
+        byte[] saltBytes = Convert.FromBase64String(kullanici.SifreSalt);
+        byte[] hashBytes = Rfc2898DeriveBytes.Pbkdf2(girilenSifre, saltBytes, 100000, HashAlgorithmName.SHA256, 32);
+        string hesaplananHashBase64 = Convert.ToBase64String(hashBytes);
+
+        if (!CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(kullanici.SifreHash), hashBytes)) return null;
+
+        kullanici.SonGiris = DateTime.Now;
+        _oturumAnahtarlari[email] = kullanici.Id;
+        return kullanici.Id.ToString();
+    }
+
+    public decimal Sorgula(string oturumAnahtari)
+    {
+        if (string.IsNullOrEmpty(oturumAnahtari)) throw new ArgumentException("Oturum anahtarı gerekli.");
+        
+        int kaynakId;
+        if (!_oturumAnahtarlari.TryGetValue(oturumAnahtari, out kaynakId))
+            throw new UnauthorizedAccessException("Geçersiz oturum veya yetki yok.");
+
+        var bakiyeKaydi = _bakiyeler.FirstOrDefault(b => b.KullaniciId == kaynakId);
+        if (bakiyeKaydi == null) return 0;
+        
+        if (bakiyeKaydi.Tutar <= 0) throw new InvalidOperationException("Bakiye sıfır veya negatif.");
+        return bakiyeKaydi.Tutar;
+    }
+
+    public void Transfer(string oturumAnahtari, int hedefKullaniciId, decimal tutar, string tip)
+    {
+        if (tutar <= 0) throw new ArgumentException("Tutar pozitif olmalıdır.");
+        
+        int kaynakId = _oturumAnahtarlari[oturumAnahtari];
+        var kaynakKullanici = _kullanicilar.First(u => u.Id == kaynakId);
+
+        var kaynakBakiyeKaydi = _bakiyeler.FirstOrDefault(b => b.KullaniciId == kaynakId);
+        if (kaynakBakiyeKaydi == null || kaynakBakiyeKaydi.Tutar < tutar)
+            throw new InvalidOperationException("Yetersiz bakiye.");
+
+        var hedefBakiyeKaydi = _bakiyeler.FirstOrDefault(b => b.KullaniciId == hedefKullaniciId);
+        if (hedefBakiyeKaydi == null)
+        {
+            hedefBakiyeKaydi = new Bakiye { Id = _bakiyeler.Count + 1, KullaniciId = hedefKullaniciId, Tutar = tutar };
+            _bakiyeler.Add(hedefBakiyeKaydi);
+        }
+        else
+        {
+            hedefBakiyeKaydi.Tutar += tutar;
+        }
+
+        kaynakBakiyeKaydi.Tutar -= tutar;
+
+        var yeniIslem = new IslemKaydi
+        {
+            Id = _islemKaydlari.Count + 1,
+            KaynakKullaniciId = kaynakId,
+            HedefKullaniciId = hedefKullaniciId,
+            Tutar = tutar,
+            Tip = tip,
+            Tarih = DateTime.Now
+        };
+
+        _islemKaydlari.Add(yeniIslem);
+    }
+}
+```
+
+```sql
+CREATE TABLE Kullanici (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Ad NVARCHAR(200) NOT NULL,
+    Email NVARCHAR(200) NOT NULL UNIQUE,
+    SifreHash NVARCHAR(200) NOT NULL,
+    SifreSalt NVARCHAR(200) NOT NULL,
+    Durum BIT DEFAULT 1,
+    SonGiris DATETIME2 DEFAULT GETDATE()
+);
+
+CREATE TABLE Bakiye (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KullaniciId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    FOREIGN KEY (KullaniciId) REFERENCES Kullanici(Id)
+);
+
+CREATE TABLE IslemKaydi (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KaynakKullaniciId INT NOT NULL,
+    HedefKullaniciId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    Tip NVARCHAR(50) NOT NULL,
+    Tarih DATETIME2 NOT NULL,
+    FOREIGN KEY (KaynakKullaniciId) REFERENCES Kullanici(Id),
+    FOREIGN KEY (HedefKullaniciId) REFERENCES Kullanici(Id)
+);
+```
+""";
+        internal const string Run6Attempt2Security = """
+[SAST ONAYI: SAST motoru kodda zafiyet bulmamıştır; mantık hatası yoksa uydurma.]
+[CWE-284] Bileşen - Transfer Metodu - CVSS 7.5 - Hedef kullanıcı kimliği doğrudan kabul edilir ve yetki kontrolü yoktur (IDOR).
+[CWE-310] Bileşen - Oturum Yönetimi - CVSS 6.5 - Oturum anahtarı (email) düz metin olarak saklanıyor; çalınması durumunda tüm hesaplar risk altında.
+[CWE-798] Bileşen - Kimlik Doğrulama - CVSS 6.1 - Şifre hashleme için salt kullanılıyor ancak salt'ın veritabanına yazılması ve sunucu tarafı randomization eksikliği (RandomNumberGenerator yerine daha güvenli yöntemler) risk taşıyor.
+[ÖNERİ] Bileşen - Veritabanı Entegrasyonu - SQL sorguları çalıştırılmadığı için injection yok; ancak kod prototip olduğu için veritabanı bağlantısı ve transaction yönetimi eksik.
+""";
+        // ELLE düzeltilmiş hedef (model çıktısı DEĞİL): #6 deneme 2 koduna Guid oturum anahtarı, Transfer'de TryGetValue, kayıtta 0 bakiye, hedef yoksa istisna.
+        internal const string WalletRun6AuthFixHandWritten = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kullanici
+{
+    public int Id { get; set; }
+    public string Ad { get; set; }
+    public string Email { get; set; }
+    public string SifreHash { get; set; }
+    public string SifreSalt { get; set; }
+    public bool Durum { get; set; }
+    public DateTime SonGiris { get; set; }
+}
+
+public class Bakiye
+{
+    public int Id { get; set; }
+    public int KullaniciId { get; set; }
+    public decimal Tutar { get; set; }
+}
+
+public class IslemKaydi
+{
+    public int Id { get; set; }
+    public int KaynakKullaniciId { get; set; }
+    public int HedefKullaniciId { get; set; }
+    public decimal Tutar { get; set; }
+    public string Tip { get; set; }
+    public DateTime Tarih { get; set; }
+}
+
+public class DijitalCuzdanServisi
+{
+    private readonly List<Kullanici> _kullanicilar = new();
+    private readonly List<Bakiye> _bakiyeler = new();
+    private readonly List<IslemKaydi> _islemKaydlari = new();
+    private readonly Dictionary<string, int> _oturumAnahtarlari = new();
+
+    public string Kayit(string ad, string email, string sifre)
+    {
+        if (string.IsNullOrEmpty(ad) || string.IsNullOrEmpty(email)) throw new ArgumentException("Ad ve Email gerekli.");
+        if (_kullanicilar.Any(u => u.Email == email)) throw new InvalidOperationException("Email zaten kullanımda.");
+
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(sifre, salt, 100000, HashAlgorithmName.SHA256, 32);
+        string sifreHashBase64 = Convert.ToBase64String(hash);
+        string sifreSaltBase64 = Convert.ToBase64String(salt);
+
+        var yeniKullanici = new Kullanici
+        {
+            Id = _kullanicilar.Count + 1,
+            Ad = ad,
+            Email = email,
+            SifreHash = sifreHashBase64,
+            SifreSalt = sifreSaltBase64,
+            Durum = true,
+            SonGiris = DateTime.Now
+        };
+
+        _kullanicilar.Add(yeniKullanici);
+        _bakiyeler.Add(new Bakiye { Id = _bakiyeler.Count + 1, KullaniciId = yeniKullanici.Id, Tutar = 0m });
+        return yeniKullanici.Id.ToString();
+    }
+
+    public string GirisYap(string email, string girilenSifre)
+    {
+        var kullanici = _kullanicilar.FirstOrDefault(u => u.Email == email && u.Durum);
+        if (kullanici == null) return null;
+
+        byte[] saltBytes = Convert.FromBase64String(kullanici.SifreSalt);
+        byte[] hashBytes = Rfc2898DeriveBytes.Pbkdf2(girilenSifre, saltBytes, 100000, HashAlgorithmName.SHA256, 32);
+        string hesaplananHashBase64 = Convert.ToBase64String(hashBytes);
+
+        if (!CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(kullanici.SifreHash), hashBytes)) return null;
+
+        kullanici.SonGiris = DateTime.Now;
+        string anahtar = Guid.NewGuid().ToString();
+        _oturumAnahtarlari[anahtar] = kullanici.Id;
+        return anahtar;
+    }
+
+    public decimal Sorgula(string oturumAnahtari)
+    {
+        if (string.IsNullOrEmpty(oturumAnahtari)) throw new ArgumentException("Oturum anahtarı gerekli.");
+        
+        int kaynakId;
+        if (!_oturumAnahtarlari.TryGetValue(oturumAnahtari, out kaynakId))
+            throw new UnauthorizedAccessException("Geçersiz oturum veya yetki yok.");
+
+        var bakiyeKaydi = _bakiyeler.FirstOrDefault(b => b.KullaniciId == kaynakId);
+        if (bakiyeKaydi == null) return 0;
+        
+        if (bakiyeKaydi.Tutar <= 0) throw new InvalidOperationException("Bakiye sıfır veya negatif.");
+        return bakiyeKaydi.Tutar;
+    }
+
+    public void Transfer(string oturumAnahtari, int hedefKullaniciId, decimal tutar, string tip)
+    {
+        if (tutar <= 0) throw new ArgumentException("Tutar pozitif olmalıdır.");
+        
+        if (!_oturumAnahtarlari.TryGetValue(oturumAnahtari, out int kaynakId)) throw new UnauthorizedAccessException("Geçersiz oturum.");
+        if (hedefKullaniciId == kaynakId) throw new InvalidOperationException("Kendine transfer yapılamaz.");
+        var kaynakKullanici = _kullanicilar.First(u => u.Id == kaynakId);
+
+        var kaynakBakiyeKaydi = _bakiyeler.FirstOrDefault(b => b.KullaniciId == kaynakId);
+        if (kaynakBakiyeKaydi == null || kaynakBakiyeKaydi.Tutar < tutar)
+            throw new InvalidOperationException("Yetersiz bakiye.");
+
+        var hedefBakiyeKaydi = _bakiyeler.FirstOrDefault(b => b.KullaniciId == hedefKullaniciId);
+        if (hedefBakiyeKaydi == null) throw new InvalidOperationException("Hedef kullanıcı bulunamadı.");
+        hedefBakiyeKaydi.Tutar += tutar;
+
+        kaynakBakiyeKaydi.Tutar -= tutar;
+
+        var yeniIslem = new IslemKaydi
+        {
+            Id = _islemKaydlari.Count + 1,
+            KaynakKullaniciId = kaynakId,
+            HedefKullaniciId = hedefKullaniciId,
+            Tutar = tutar,
+            Tip = tip,
+            Tarih = DateTime.Now
+        };
+
+        _islemKaydlari.Add(yeniIslem);
+    }
+}
+```
+
+```sql
+CREATE TABLE Kullanici (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Ad NVARCHAR(200) NOT NULL,
+    Email NVARCHAR(200) NOT NULL UNIQUE,
+    SifreHash NVARCHAR(200) NOT NULL,
+    SifreSalt NVARCHAR(200) NOT NULL,
+    Durum BIT DEFAULT 1,
+    SonGiris DATETIME2 DEFAULT GETDATE()
+);
+
+CREATE TABLE Bakiye (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KullaniciId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    FOREIGN KEY (KullaniciId) REFERENCES Kullanici(Id)
+);
+
+CREATE TABLE IslemKaydi (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KaynakKullaniciId INT NOT NULL,
+    HedefKullaniciId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    Tip NVARCHAR(50) NOT NULL,
+    Tarih DATETIME2 NOT NULL,
+    FOREIGN KEY (KaynakKullaniciId) REFERENCES Kullanici(Id),
+    FOREIGN KEY (HedefKullaniciId) REFERENCES Kullanici(Id)
+);
+```
+""";
+    
+        // ---- Gerçek çalıştırma #7 (qwen3.5-9b, çekirdek a4d035d3; foreman_20261223_003758.log, AYNEN) ----
+        // Güvenlik açısından doğru kod (Guid oturum, TryGetValue, tutar>0, kayıtta hesap, alıcı kontrolü); yalnızca yazım hatası:
+        // 'gonderenHesap' tanımlı, 'gosenderHesap' (deneme 1) / 'gondenHesap' (deneme 2) kullanılmış → CS0103, iki deneme de [B1].
+        internal const string Run7Planner = """
+VERİ SÖZLEŞMESİ:
+Kullanici: Id int, Ad string, Email string, SifreHash string, SifreSalt string, IsAktif bool
+Hesap: KullaniciId int, Bakiye decimal, Durum string
+IslemKaydi: Id int, HesapId int, Tutar decimal, Tip string, Tarih DateTime
+
+GÖREVLER:
+1. KayitOl metodu yeni kullanıcı ve hesap kaydı oluştururken şifreyi hashleyip salt ekler.
+2. GirisYap metodu e-posta ve şifre kontrolü yaparak hash karşılaştırması yapar ve oturum başlatır.
+3. BakiyeSorgula metodu Hesap tablosundan ilgili kullanıcının güncel bakiyesini döndürür.
+4. ParaTransferEt metodu gönderen hesabı düşer, alıcıyı artırır ve işlem kaydı oluşturur.
+
+KAPSAM: Kullanici, Hesap, IslemKaydi varlıkları ve KayitOl, GirisYap, BakiyeSorgula, ParaTransferEt işlemleri planlandı; anahtar saklama veya yetkilendirme tablosu dahil edilmedi.
+""";
+        internal const string Run7Attempt1Developer = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kullanici
+{
+    public int Id { get; set; }
+    public string Ad { get; set; }
+    public string Email { get; set; }
+    public string SifreHash { get; set; }
+    public string SifreSalt { get; set; }
+    public bool IsAktif { get; set; }
+}
+
+public class Hesap
+{
+    public int Id { get; set; }
+    public int KullaniciId { get; set; }
+    public decimal Bakiye { get; set; }
+    public string Durum { get; set; }
+}
+
+public class IslemKaydi
+{
+    public int Id { get; set; }
+    public int HesapId { get; set; }
+    public decimal Tutar { get; set; }
+    public string Tip { get; set; }
+    public DateTime Tarih { get; set; }
+}
+
+public class DijitalCuzdanSistemi
+{
+    private readonly List<Kullanici> _kullanicilar = new();
+    private readonly List<Hesap> _hesaplar = new();
+    private readonly List<IslemKaydi> _islemKaydiListesi = new();
+    private readonly Dictionary<string, int> _oturumlar = new();
+
+    public void KayitOl(string ad, string email, string sifre)
+    {
+        if (string.IsNullOrEmpty(ad) || string.IsNullOrEmpty(email) || string.IsNullOrEmpty(sifre))
+            throw new ArgumentException("Boş alan bırakılamaz.");
+
+        if (_kullanicilar.Any(u => u.Email == email && u.IsAktif))
+            throw new InvalidOperationException("Bu e-posta adresi zaten kayıtlı.");
+
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(sifre), salt, 100000, HashAlgorithmName.SHA256, 32);
+        string sifreHashBase64 = Convert.ToBase64String(hash);
+        string saltBase64 = Convert.ToBase64String(salt);
+
+        Kullanici yeniKullanici = new Kullanici
+        {
+            Id = _kullanicilar.Count + 1,
+            Ad = ad,
+            Email = email,
+            SifreHash = sifreHashBase64,
+            SifreSalt = saltBase64,
+            IsAktif = true
+        };
+
+        _kullanicilar.Add(yeniKullanici);
+
+        Hesap yeniHesap = new Hesap
+        {
+            Id = _hesaplar.Count + 1,
+            KullaniciId = yeniKullanici.Id,
+            Bakiye = 0m,
+            Durum = "Aktif"
+        };
+        _hesaplar.Add(yeniHesap);
+    }
+
+    public string GirisYap(string email, string girisSifresi)
+    {
+        Kullanici kullanici = _kullanicilar.FirstOrDefault(u => u.Email == email && u.IsAktif);
+        if (kullanici == null)
+            return null;
+
+        byte[] salt = Convert.FromBase64String(kullanici.SifreSalt);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(girisSifresi), salt, 100000, HashAlgorithmName.SHA256, 32);
+        string hesaplananHashBase64 = Convert.ToBase64String(hash);
+
+        if (!CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(kullanici.SifreHash), hash))
+            return null;
+
+        string anahtar = Guid.NewGuid().ToString();
+        _oturumlar[anahtar] = kullanici.Id;
+        return anahtar;
+    }
+
+    public decimal BakiyeSorgula(string oturumAnahtari)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId))
+            throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        Hesap hesap = _hesaplar.FirstOrDefault(h => h.KullaniciId == kullaniciId);
+        if (hesap == null)
+            throw new InvalidOperationException("Hesap bulunamadı.");
+
+        return hesap.Bakiye;
+    }
+
+    public void ParaTransferEt(string oturumAnahtari, int aliciKullaniciId, decimal tutar)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId))
+            throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        if (tutar <= 0m)
+            throw new ArgumentException("Tutar pozitif olmalıdır.");
+
+        Hesap gonderenHesap = _hesaplar.FirstOrDefault(h => h.KullaniciId == kullaniciId);
+        if (gosenderHesap == null)
+            throw new InvalidOperationException("Gönderen hesap bulunamadı.");
+
+        if (gosenderHesap.Bakiye < tutar)
+            throw new InvalidOperationException("Yetersiz bakiye.");
+
+        if (kullaniciId == aliciKullaniciId)
+            throw new InvalidOperationException("Kendinize transfer edilemez.");
+
+        Hesap aliciHesap = _hesaplar.FirstOrDefault(h => h.KullaniciId == aliciKullaniciId);
+        if (aliciHesap == null)
+            throw new InvalidOperationException("Alıcı hesap bulunamadı.");
+
+        gosenderHesap.Bakiye -= tutar;
+        aliciHesap.Bakiye += tutar;
+
+        IslemKaydi kayit = new IslemKaydi
+        {
+            Id = _islemKaydiListesi.Count + 1,
+            HesapId = gosenderHesap.Id,
+            Tutar = -tutar,
+            Tip = "Cikis",
+            Tarih = DateTime.Now
+        };
+        _islemKaydiListesi.Add(kayit);
+
+        IslemKaydi kayit2 = new IslemKaydi
+        {
+            Id = _islemKaydiListesi.Count + 1,
+            HesapId = aliciHesap.Id,
+            Tutar = tutar,
+            Tip = "Giris",
+            Tarih = DateTime.Now
+        };
+        _islemKaydiListesi.Add(kayit2);
+    }
+}
+```
+
+```sql
+CREATE TABLE Kullanici (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Ad NVARCHAR(200) NOT NULL,
+    Email NVARCHAR(200) NOT NULL UNIQUE,
+    SifreHash NVARCHAR(200) NOT NULL,
+    SifreSalt NVARCHAR(200) NOT NULL,
+    IsAktif BIT DEFAULT 1
+);
+
+CREATE TABLE Hesap (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KullaniciId INT NOT NULL,
+    Bakiye DECIMAL(18,2) NOT NULL DEFAULT 0.00,
+    Durum NVARCHAR(50) NOT NULL DEFAULT 'Aktif',
+    FOREIGN KEY (KullaniciId) REFERENCES Kullanici(Id)
+);
+
+CREATE TABLE IslemKaydi (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    HesapId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    Tip NVARCHAR(50) NOT NULL,
+    Tarih DATETIME2 NOT NULL DEFAULT GETDATE(),
+    FOREIGN KEY (HesapId) REFERENCES Hesap(Id)
+);
+```
+""";
+        internal const string Run7Attempt2Developer = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kullanici
+{
+    public int Id { get; set; }
+    public string Ad { get; set; }
+    public string Email { get; set; }
+    public string SifreHash { get; set; }
+    public string SifreSalt { get; set; }
+    public bool IsAktif { get; set; }
+}
+
+public class Hesap
+{
+    public int Id { get; set; }
+    public int KullaniciId { get; set; }
+    public decimal Bakiye { get; set; }
+    public string Durum { get; set; }
+}
+
+public class IslemKaydi
+{
+    public int Id { get; set; }
+    public int HesapId { get; set; }
+    public decimal Tutar { get; set; }
+    public string Tip { get; set; }
+    public DateTime Tarih { get; set; }
+}
+
+public class DijitalCuzdanSistemi
+{
+    private readonly List<Kullanici> _kullanicilar = new();
+    private readonly List<Hesap> _hesaplar = new();
+    private readonly List<IslemKaydi> _islemKaydiListesi = new();
+    private readonly Dictionary<string, int> _oturumlar = new();
+
+    public void KayitOl(string ad, string email, string sifre)
+    {
+        if (string.IsNullOrEmpty(ad) || string.IsNullOrEmpty(email) || string.IsNullOrEmpty(sifre))
+            throw new ArgumentException("Boş alan bırakılamaz.");
+
+        if (_kullanicilar.Any(u => u.Email == email && u.IsAktif))
+            throw new InvalidOperationException("Bu e-posta adresi zaten kayıtlı.");
+
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(sifre), salt, 100000, HashAlgorithmName.SHA256, 32);
+        string sifreHashBase64 = Convert.ToBase64String(hash);
+        string saltBase64 = Convert.ToBase64String(salt);
+
+        Kullanici yeniKullanici = new Kullanici
+        {
+            Id = _kullanicilar.Count + 1,
+            Ad = ad,
+            Email = email,
+            SifreHash = sifreHashBase64,
+            SifreSalt = saltBase64,
+            IsAktif = true
+        };
+
+        _kullanicilar.Add(yeniKullanici);
+
+        Hesap yeniHesap = new Hesap
+        {
+            Id = _hesaplar.Count + 1,
+            KullaniciId = yeniKullanici.Id,
+            Bakiye = 0m,
+            Durum = "Aktif"
+        };
+        _hesaplar.Add(yeniHesap);
+    }
+
+    public string GirisYap(string email, string girisSifresi)
+    {
+        Kullanici kullanici = _kullanicilar.FirstOrDefault(u => u.Email == email && u.IsAktif);
+        if (kullanici == null)
+            return null;
+
+        byte[] salt = Convert.FromBase64String(kullanici.SifreSalt);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(girisSifresi), salt, 100000, HashAlgorithmName.SHA256, 32);
+        string hesaplananHashBase64 = Convert.ToBase64String(hash);
+
+        if (!CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(kullanici.SifreHash), hash))
+            return null;
+
+        string anahtar = Guid.NewGuid().ToString();
+        _oturumlar[anahtar] = kullanici.Id;
+        return anahtar;
+    }
+
+    public decimal BakiyeSorgula(string oturumAnahtari)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId))
+            throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        Hesap hesap = _hesaplar.FirstOrDefault(h => h.KullaniciId == kullaniciId);
+        if (hesap == null)
+            throw new InvalidOperationException("Hesap bulunamadı.");
+
+        return hesap.Bakiye;
+    }
+
+    public void ParaTransferEt(string oturumAnahtari, int aliciKullaniciId, decimal tutar)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId))
+            throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        if (tutar <= 0m)
+            throw new ArgumentException("Tutar pozitif olmalıdır.");
+
+        Hesap gonderenHesap = _hesaplar.FirstOrDefault(h => h.KullaniciId == kullaniciId);
+        if (gondenHesap == null)
+            throw new InvalidOperationException("Gönderen hesap bulunamadı.");
+
+        if (gondenHesap.Bakiye < tutar)
+            throw new InvalidOperationException("Yetersiz bakiye.");
+
+        if (kullaniciId == aliciKullaniciId)
+            throw new InvalidOperationException("Kendinize transfer edilemez.");
+
+        Hesap aliciHesap = _hesaplar.FirstOrDefault(h => h.KullaniciId == aliciKullaniciId);
+        if (aliciHesap == null)
+            throw new InvalidOperationException("Alıcı hesap bulunamadı.");
+
+        gondenHesap.Bakiye -= tutar;
+        aliciHesap.Bakiye += tutar;
+
+        IslemKaydi kayit = new IslemKaydi
+        {
+            Id = _islemKaydiListesi.Count + 1,
+            HesapId = gondenHesap.Id,
+            Tutar = -tutar,
+            Tip = "Cikis",
+            Tarih = DateTime.Now
+        };
+        _islemKaydiListesi.Add(kayit);
+
+        IslemKaydi kayit2 = new IslemKaydi
+        {
+            Id = _islemKaydiListesi.Count + 1,
+            HesapId = aliciHesap.Id,
+            Tutar = tutar,
+            Tip = "Giris",
+            Tarih = DateTime.Now
+        };
+        _islemKaydiListesi.Add(kayit2);
+    }
+}
+```
+
+```sql
+CREATE TABLE Kullanici (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Ad NVARCHAR(200) NOT NULL,
+    Email NVARCHAR(200) NOT NULL UNIQUE,
+    SifreHash NVARCHAR(200) NOT NULL,
+    SifreSalt NVARCHAR(200) NOT NULL,
+    IsAktif BIT DEFAULT 1
+);
+
+CREATE TABLE Hesap (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KullaniciId INT NOT NULL,
+    Bakiye DECIMAL(18,2) NOT NULL DEFAULT 0.00,
+    Durum NVARCHAR(50) NOT NULL DEFAULT 'Aktif',
+    FOREIGN KEY (KullaniciId) REFERENCES Kullanici(Id)
+);
+
+CREATE TABLE IslemKaydi (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    HesapId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    Tip NVARCHAR(50) NOT NULL,
+    Tarih DATETIME2 NOT NULL DEFAULT GETDATE(),
+    FOREIGN KEY (HesapId) REFERENCES Hesap(Id)
+);
+```
+""";
+    
+        // ---- Gerçek çalıştırma #8 (qwen3.5-9b, çekirdek 7f9a5313; foreman_20261223_005731.log, AYNEN) ----
+        // Deneme 1: _oturumlar hiç doldurulmuyor (BV301; giriş anahtarı tabloya yazılmıyor). Deneme 2: kod doğru ama ```csharp bloğu
+        // kapatılmadan ```sql başladı → SQL blok dışında, SAST KISMİ, döngü 3. denemeye geçmeden bitti (ERROR).
+        internal const string Run8Planner = """
+VERİ SÖZLEŞMESİ: Kullanıcı: Id int, Ad string, Email string, SifreHash string, SifreSalt string, TarihKayit DateTime, Aktif bool; Bakiye: Id int, KullanıcıId int, Tutar decimal, Durum string, OluşturulmaTarihi DateTime; İşlemKaydı: Id int, KaynakKullanıcıId int, HedefKullanıcıId int, Miktar decimal, Tip string, TarihZaman DateTime;
+GÖREVLER: 1. Kullanıcı kaydı için şifreleri hashleyip salt ile saklayan C# sınıfı yazın. 2. Giriş işlemi için şifreyi hashleyip salt eşleştirmesi yaparak yetki doğrulayın. 3. Bakiye sorgulama işlemini gerçekleştiren ve tutarlılığı sağlayan metodu kodlayın. 4. Para transferi (EFT) işleminde kaynağın bakiyesini düşüp hedefe ekleyen ve işlem kaydını oluşturan kodu yazın. 5. SQL şeması için gerekli CREATE TABLE komutlarını hazırlayın. 6. İşlem kayıtlarında tutarlılık kontrolü yapan transaction mantığını uygulayın.
+KAPSAM: Kullanıcı, Bakiye, İşlemKaydı varlıkları ve Kayıt, Giriş, BakiyeSorgula, ParaTransferi işlemleri planlandı; ŞifreHashleme, Yetkilendirme, BakiyeTutarlılığı güvenlik gereksinimleri entegre edildi.
+""";
+        internal const string Run8Attempt1Developer = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kullanici
+{
+    public int Id { get; set; }
+    public string Ad { get; set; }
+    public string Email { get; set; }
+    public string SifreHash { get; set; }
+    public string SifreSalt { get; set; }
+    public DateTime TarihKayit { get; set; }
+    public bool Aktif { get; set; }
+}
+
+public class Bakiye
+{
+    public int Id { get; set; }
+    public int KullaniciId { get; set; }
+    public decimal Tutar { get; set; }
+    public string Durum { get; set; }
+    public DateTime OluşturulmaTarihi { get; set; }
+}
+
+public class IslemKaydi
+{
+    public int Id { get; set; }
+    public int KaynakKullaniciId { get; set; }
+    public int HedefKullaniciId { get; set; }
+    public decimal Miktar { get; set; }
+    public string Tip { get; set; }
+    public DateTime TarihZaman { get; set; }
+}
+
+public class DijitalCuzdanSistemi
+{
+    private readonly List<Kullanici> _kullanicilar = new();
+    private readonly List<Bakiye> _bakiler = new();
+    private readonly List<IslemKaydi> _islemKaydlari = new();
+    private int _sonId = 0;
+
+    public void Kayit(string ad, string email, string sifre)
+    {
+        if (string.IsNullOrEmpty(ad) || string.IsNullOrEmpty(email)) throw new ArgumentException("Ad ve Email boş olamaz.");
+        if (_kullanicilar.Any(u => u.Email == email)) throw new InvalidOperationException("Bu e-posta adresi zaten kayıtlı.");
+
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(sifre, salt, 100000, HashAlgorithmName.SHA256, 32);
+        string sifreHashBase64 = Convert.ToBase64String(hash);
+        string sifreSaltBase64 = Convert.ToBase64String(salt);
+
+        var kullanici = new Kullanici
+        {
+            Id = ++_sonId,
+            Ad = ad,
+            Email = email.ToLowerInvariant(),
+            SifreHash = sifreHashBase64,
+            SifreSalt = sifreSaltBase64,
+            TarihKayit = DateTime.UtcNow,
+            Aktif = true
+        };
+
+        _kullanicilar.Add(kullanici);
+        _bakiler.Add(new Bakiye { Id = ++_sonId, KullaniciId = kullanici.Id, Tutar = 0m, Durum = "Aktif", OluşturulmaTarihi = DateTime.UtcNow });
+    }
+
+    public string GirisYap(string email, string sifre)
+    {
+        var kullanici = _kullanicilar.FirstOrDefault(u => u.Email == email.ToLowerInvariant() && u.Aktif);
+        if (kullanici == null) return null;
+
+        byte[] salt = Convert.FromBase64String(kullanici.SifreSalt);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(sifre, salt, 100000, HashAlgorithmName.SHA256, 32);
+        string girisHashi = Convert.ToBase64String(hash);
+
+        if (!CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(kullanici.SifreHash), hash)) return null;
+
+        string anahtar = Guid.NewGuid().ToString();
+        // Oturum tablosu yerine bellek içindeki basit bir dizi simülasyonu (Kurala uygun: _oturumlar yerine doğrudan ID tutma)
+        // KURUĞA GÖRE: Oturum gerektiren metodların ilk parametresi string oturumAnahtari olmalı.
+        // Ancak burada sadece giriş yapıyoruz, oturum anahtarını döndürüyoruz.
+        // Sistemde oturum tablosu yok, ama kurala göre "Geçersiz oturum" hatası fırlatmak için bir mekanizma lazım.
+        // KURUĞA GÖRE: Oturum gerektiren HER metodun ilk parametresi string oturumAnahtari ve ilk satırı if (!_oturumlar.TryGetValue...) olmalı.
+        // Bu kuralı uygulamak için _oturumlar dictionary'sini eklemeliyim ama sadece bu görevde kullanılmayacaksa gereksiz olur.
+        // Ancak "OTURUM ŞABLONU" kuralı: "private readonly Dictionary<string, int> _oturumlar = new();" ve "if (!_oturumlar.TryGetValue...)" zorunlu.
+        // Bu yüzden şablonu tam uyguluyorum.
+
+        return anahtar;
+    }
+
+    public decimal BakiyeSorgula(string oturumAnahtari)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId)) throw new UnauthorizedAccessException("Geçersiz oturum.");
+        
+        var bakiye = _bakiler.FirstOrDefault(b => b.KullaniciId == kullaniciId);
+        if (bakiye == null) throw new InvalidOperationException("Bakiye bulunamadı.");
+        return bakiye.Tutar;
+    }
+
+    public void ParaTransferi(string oturumAnahtari, int hedefKullaniciId, decimal miktar)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kaynakKullaniciId)) throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        if (miktar <= 0) throw new ArgumentException("Tutar pozitif olmalıdır.");
+        if (kaynakKullaniciId == hedefKullaniciId) throw new InvalidOperationException("Kendinize transfer edilemez.");
+
+        var kaynakBakiye = _bakiler.FirstOrDefault(b => b.KullaniciId == kaynakKullaniciId);
+        var hedefBakiye = _bakiler.FirstOrDefault(b => b.KullaniciId == hedefKullaniciId);
+
+        if (kaynakBakiye == null) throw new InvalidOperationException("Kaynak kullanıcı bulunamadı.");
+        if (hedefBakiye == null) throw new InvalidOperationException("Hedef kullanıcı bulunamadı."); // Yeni kayıt oluşturma kuralı yok, hedef yoksa istisna.
+
+        if (kaynakBakiye.Tutar < miktar) throw new InvalidOperationException("Yetersiz bakiye.");
+
+        kaynakBakiye.Tutar -= miktar;
+        hedefBakiye.Tutar += miktar;
+
+        _islemKaydlari.Add(new IslemKaydi
+        {
+            Id = ++_sonId,
+            KaynakKullaniciId = kaynakKullaniciId,
+            HedefKullaniciId = hedefKullaniciId,
+            Miktar = miktar,
+            Tip = "Transfer",
+            TarihZaman = DateTime.UtcNow
+        });
+    }
+
+    private readonly Dictionary<string, int> _oturumlar = new();
+}
+```
+
+```sql
+CREATE TABLE Kullanici (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Ad NVARCHAR(200) NOT NULL,
+    Email NVARCHAR(200) NOT NULL UNIQUE,
+    SifreHash NVARCHAR(200) NOT NULL,
+    SifreSalt NVARCHAR(200) NOT NULL,
+    TarihKayit DATETIME2 NOT NULL DEFAULT GETUTCDATE(),
+    Aktif BIT NOT NULL DEFAULT 1
+);
+
+CREATE TABLE Bakiye (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KullaniciId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    Durum NVARCHAR(50) NOT NULL,
+    OluşturulmaTarihi DATETIME2 NOT NULL DEFAULT GETUTCDATE(),
+    CONSTRAINT FK_Bakiye_Kullanici FOREIGN KEY (KullaniciId) REFERENCES Kullanici(Id)
+);
+
+CREATE TABLE IslemKaydi (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KaynakKullaniciId INT NOT NULL,
+    HedefKullaniciId INT NOT NULL,
+    Miktar DECIMAL(18,2) NOT NULL,
+    Tip NVARCHAR(50) NOT NULL,
+    TarihZaman DATETIME2 NOT NULL DEFAULT GETUTCDATE(),
+    CONSTRAINT FK_IslemKaydi_Kaynak FOREIGN KEY (KaynakKullaniciId) REFERENCES Kullanici(Id),
+    CONSTRAINT FK_IslemKaydi_Hedef FOREIGN KEY (HedefKullaniciId) REFERENCES Kullanici(Id)
+);
+```
+""";
+        internal const string Run8Attempt2Developer = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kullanici
+{
+    public int Id { get; set; }
+    public string Ad { get; set; }
+    public string Email { get; set; }
+    public string SifreHash { get; set; }
+    public string SifreSalt { get; set; }
+    public DateTime TarihKayit { get; set; }
+    public bool Aktif { get; set; }
+}
+
+public class Bakiye
+{
+    public int Id { get; set; }
+    public int KullaniciId { get; set; }
+    public decimal Tutar { get; set; }
+    public string Durum { get; set; }
+    public DateTime OluşturulmaTarihi { get; set; }
+}
+
+public class IslemKaydi
+{
+    public int Id { get; set; }
+    public int KaynakKullaniciId { get; set; }
+    public int HedefKullaniciId { get; set; }
+    public decimal Miktar { get; set; }
+    public string Tip { get; set; }
+    public DateTime TarihZaman { get; set; }
+}
+
+public class DijitalCuzdanSistemi
+{
+    private readonly List<Kullanici> _kullanicilar = new();
+    private readonly List<Bakiye> _bakiler = new();
+    private readonly List<IslemKaydi> _islemKaydlari = new();
+    private int _sonId = 0;
+    private readonly Dictionary<string, int> _oturumlar = new();
+
+    public void Kayit(string ad, string email, string sifre)
+    {
+        if (string.IsNullOrEmpty(ad) || string.IsNullOrEmpty(email)) throw new ArgumentException("Ad ve Email boş olamaz.");
+        if (_kullanicilar.Any(u => u.Email == email.ToLowerInvariant())) throw new InvalidOperationException("Bu e-posta adresi zaten kayıtlı.");
+
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(sifre, salt, 100000, HashAlgorithmName.SHA256, 32);
+        string sifreHashBase64 = Convert.ToBase64String(hash);
+        string sifreSaltBase64 = Convert.ToBase64String(salt);
+
+        var kullanici = new Kullanici
+        {
+            Id = ++_sonId,
+            Ad = ad,
+            Email = email.ToLowerInvariant(),
+            SifreHash = sifreHashBase64,
+            SifreSalt = sifreSaltBase64,
+            TarihKayit = DateTime.UtcNow,
+            Aktif = true
+        };
+
+        _kullanicilar.Add(kullanici);
+        _bakiler.Add(new Bakiye { Id = ++_sonId, KullaniciId = kullanici.Id, Tutar = 0m, Durum = "Aktif", OluşturulmaTarihi = DateTime.UtcNow });
+    }
+
+    public string GirisYap(string email, string sifre)
+    {
+        var kullanici = _kullanicilar.FirstOrDefault(u => u.Email == email.ToLowerInvariant() && u.Aktif);
+        if (kullanici == null) return null;
+
+        byte[] salt = Convert.FromBase64String(kullanici.SifreSalt);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(sifre, salt, 100000, HashAlgorithmName.SHA256, 32);
+        string girisHashi = Convert.ToBase64String(hash);
+
+        if (!CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(kullanici.SifreHash), hash)) return null;
+
+        string anahtar = Guid.NewGuid().ToString();
+        _oturumlar[anahtar] = kullanici.Id;
+        return anahtar;
+    }
+
+    public decimal BakiyeSorgula(string oturumAnahtari)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId)) throw new UnauthorizedAccessException("Geçersiz oturum.");
+        
+        var bakiye = _bakiler.FirstOrDefault(b => b.KullaniciId == kullaniciId);
+        if (bakiye == null) throw new InvalidOperationException("Bakiye bulunamadı.");
+        return bakiye.Tutar;
+    }
+
+    public void ParaTransferi(string oturumAnahtari, int hedefKullaniciId, decimal miktar)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kaynakKullaniciId)) throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        if (miktar <= 0) throw new ArgumentException("Tutar pozitif olmalıdır.");
+        if (kaynakKullaniciId == hedefKullaniciId) throw new InvalidOperationException("Kendinize transfer edilemez.");
+
+        var kaynakBakiye = _bakiler.FirstOrDefault(b => b.KullaniciId == kaynakKullaniciId);
+        var hedefBakiye = _bakiler.FirstOrDefault(b => b.KullaniciId == hedefKullaniciId);
+
+        if (kaynakBakiye == null) throw new InvalidOperationException("Kaynak kullanıcı bulunamadı.");
+        if (hedefBakiye == null) throw new InvalidOperationException("Hedef kullanıcı bulunamadı.");
+
+        if (kaynakBakiye.Tutar < miktar) throw new InvalidOperationException("Yetersiz bakiye.");
+
+        kaynakBakiye.Tutar -= miktar;
+        hedefBakiye.Tutar += miktar;
+
+        _islemKaydlari.Add(new IslemKaydi
+        {
+            Id = ++_sonId,
+            KaynakKullaniciId = kaynakKullaniciId,
+            HedefKullaniciId = hedefKullaniciId,
+            Miktar = miktar,
+            Tip = "Transfer",
+            TarihZaman = DateTime.UtcNow
+        });
+    }
+}
+
+```sql
+CREATE TABLE Kullanici (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Ad NVARCHAR(200) NOT NULL,
+    Email NVARCHAR(200) NOT NULL UNIQUE,
+    SifreHash NVARCHAR(200) NOT NULL,
+    SifreSalt NVARCHAR(200) NOT NULL,
+    TarihKayit DATETIME2 NOT NULL DEFAULT GETUTCDATE(),
+    Aktif BIT NOT NULL DEFAULT 1
+);
+
+CREATE TABLE Bakiye (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KullaniciId INT NOT NULL,
+    Tutar DECIMAL(18,2) NOT NULL,
+    Durum NVARCHAR(50) NOT NULL,
+    OluşturulmaTarihi DATETIME2 NOT NULL DEFAULT GETUTCDATE(),
+    CONSTRAINT FK_Bakiye_Kullanici FOREIGN KEY (KullaniciId) REFERENCES Kullanici(Id)
+);
+
+CREATE TABLE IslemKaydi (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KaynakKullaniciId INT NOT NULL,
+    HedefKullaniciId INT NOT NULL,
+    Miktar DECIMAL(18,2) NOT NULL,
+    Tip NVARCHAR(50) NOT NULL,
+    TarihZaman DATETIME2 NOT NULL DEFAULT GETUTCDATE(),
+    CONSTRAINT FK_IslemKaydi_Kaynak FOREIGN KEY (KaynakKullaniciId) REFERENCES Kullanici(Id),
+    CONSTRAINT FK_IslemKaydi_Hedef FOREIGN KEY (HedefKullaniciId) REFERENCES Kullanici(Id)
+);
+```
+""";
+    
+        // ---- Gerçek çalıştırma #9: İLK GERÇEK PASS (çekirdek 7f9a5313, 23.12.2026 01:07). Kullanıcının arayüzdeki C# Çıktısı'ndan gönderdiği Generated_Library.cs, AYNEN ----
+        // Gönderici e-postası oturumdaki kullanıcıyla aynı sorguda bağlanıyor: FirstOrDefault(u => u.Email == gondericiEmail && u.Id == kullaniciId) + null → istisna.
+        internal const string Run9PassGeneratedLibrary = """
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kullanici
+{
+    public int Id { get; set; }
+    public string Ad { get; set; }
+    public string Email { get; set; }
+    public string SifreHash { get; set; }
+    public string SifreSalt { get; set; }
+    public DateTime TarihKayit { get; set; }
+}
+
+public class Hesap
+{
+    public int Id { get; set; }
+    public int KullaniciId { get; set; }
+    public decimal Bakiye { get; set; }
+    public bool Durum { get; set; }
+}
+
+public class IslemKaydi
+{
+    public int Id { get; set; }
+    public int HesapId { get; set; }
+    public decimal Tutar { get; set; }
+    public string Tip { get; set; }
+    public DateTime TarihIslem { get; set; }
+}
+
+public class DijitalCuzdanSistemi
+{
+    private readonly List<Kullanici> _kullanicilar = new();
+    private readonly List<Hesap> _hesaplar = new();
+    private readonly List<IslemKaydi> _islemKaydiListesi = new();
+    private readonly Dictionary<string, int> _oturumlar = new();
+
+    public void KayitOl(string ad, string email, string sifre)
+    {
+        if (_kullanicilar.Any(u => u.Email == email)) throw new ArgumentException("E-posta zaten kayıtlı.");
+
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(sifre, salt, 100000, HashAlgorithmName.SHA256, 32);
+        string sifreHashBase64 = Convert.ToBase64String(hash);
+        string sifreSaltBase64 = Convert.ToBase64String(salt);
+
+        Kullanici yeniKullanici = new Kullanici
+        {
+            Id = _kullanicilar.Count + 1,
+            Ad = ad,
+            Email = email,
+            SifreHash = sifreHashBase64,
+            SifreSalt = sifreSaltBase64,
+            TarihKayit = DateTime.UtcNow
+        };
+
+        _kullanicilar.Add(yeniKullanici);
+
+        Hesap yeniHesap = new Hesap
+        {
+            Id = _hesaplar.Count + 1,
+            KullaniciId = yeniKullanici.Id,
+            Bakiye = 0m,
+            Durum = true
+        };
+
+        _hesaplar.Add(yeniHesap);
+    }
+
+    public string GirisYap(string email, string sifre)
+    {
+        Kullanici kullanici = _kullanicilar.FirstOrDefault(u => u.Email == email);
+        if (kullanici == null) return null;
+
+        byte[] saltBytes = Convert.FromBase64String(kullanici.SifreSalt);
+        byte[] hashBytes = Rfc2898DeriveBytes.Pbkdf2(sifre, saltBytes, 100000, HashAlgorithmName.SHA256, 32);
+        string hesaplananHashBase64 = Convert.ToBase64String(hashBytes);
+
+        if (!CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(kullanici.SifreHash), hashBytes)) return null;
+
+        string anahtar = Guid.NewGuid().ToString();
+        _oturumlar[anahtar] = kullanici.Id;
+        return anahtar;
+    }
+
+    public decimal BakiyeSorgula(string oturumAnahtari)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId)) throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        Hesap hesap = _hesaplar.FirstOrDefault(h => h.KullaniciId == kullaniciId);
+        if (hesap == null) throw new InvalidOperationException("Hesap bulunamadı.");
+
+        return hesap.Bakiye;
+    }
+
+    public void ParaTransferEt(string oturumAnahtari, string gondericiEmail, decimal tutar, string aliciEmail)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId)) throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        Kullanici gonderenKullanici = _kullanicilar.FirstOrDefault(u => u.Email == gondericiEmail && u.Id == kullaniciId);
+        if (gonderenKullanici == null) throw new UnauthorizedAccessException("Gönderici kimliği doğrulanamadı.");
+
+        Hesap gonderenHesap = _hesaplar.FirstOrDefault(h => h.KullaniciId == gonderenKullanici.Id);
+        if (gonderenHesap == null || !gonderenHesap.Durum) throw new InvalidOperationException("Gönderici hesap bulunamadı veya kapalı.");
+
+        if (tutar <= 0) throw new ArgumentException("Geçersiz tutar.");
+
+        if (gonderenHesap.Bakiye < tutar) throw new InvalidOperationException("Yetersiz bakiye.");
+
+        Kullanici aliciKullanici = _kullanicilar.FirstOrDefault(u => u.Email == aliciEmail);
+        if (aliciKullanici == null) throw new InvalidOperationException("Alıcı kullanıcı bulunamadı.");
+
+        Hesap aliciHesap = _hesaplar.FirstOrDefault(h => h.KullaniciId == aliciKullanici.Id);
+        if (aliciHesap == null || !aliciHesap.Durum) throw new InvalidOperationException("Alıcı hesap bulunamadı veya kapalı.");
+
+        gonderenHesap.Bakiye -= tutar;
+        aliciHesap.Bakiye += tutar;
+
+        IslemKaydi kayit = new IslemKaydi
+        {
+            Id = _islemKaydiListesi.Count + 1,
+            HesapId = gonderenHesap.Id,
+            Tutar = -tutar,
+            Tip = "Cikis",
+            TarihIslem = DateTime.UtcNow
+        };
+
+        IslemKaydi kayit2 = new IslemKaydi
+        {
+            Id = _islemKaydiListesi.Count + 1,
+            HesapId = aliciHesap.Id,
+            Tutar = tutar,
+            Tip = "Giris",
+            TarihIslem = DateTime.UtcNow
+        };
+
+        _islemKaydiListesi.Add(kayit);
+        _islemKaydiListesi.Add(kayit2);
+    }
+}
+""";
     }
 }

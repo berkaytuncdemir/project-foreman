@@ -189,7 +189,7 @@ namespace ForemanAppTests
 
         private static void VersionTests()
         {
-            T("V-1: App, A paketi + BuildValidator çekirdeğine bağlı (gömülü Program.cs SHA-256 = 7595cba0…)", () =>
+            T("V-1: App, A paketi + BuildValidator çekirdeğine bağlı (gömülü Program.cs SHA-256 = 3f3112cc…)", () =>
             {
                 Eq(CoreInfo.ExpectedProgramSha256, CoreInfo.ProgramSha256, "çekirdek hash");
                 True(CoreInfo.IsExpectedVersion, "IsExpectedVersion");
@@ -208,7 +208,7 @@ namespace ForemanAppTests
                 True(s.Contains($"private const int TimeoutSeconds = {CoreInfo.TimeoutSeconds};"), "TimeoutSeconds");
                 True(s.Contains($"model = \"{CoreInfo.ModelName}\""), "model");
                 True(s.Contains("temperature = 0.2") && CoreInfo.Temperature == 0.2, "temperature");
-                True(s.Contains("RunQualityLoopAsync(developer, security, reviewer, developerTaskInput, 2,") && CoreInfo.MaxAttempts == 2 && ForemanOrchestrator.MaxAttempts == 2, "maxAttempts");
+                True(s.Contains("RunQualityLoopAsync(developer, security, reviewer, developerTaskInput, 3,") && CoreInfo.MaxAttempts == 3 && ForemanOrchestrator.MaxAttempts == 3, "maxAttempts");
             });
             T("V-4: çekirdek derlemesi (ProjectForeman.dll) mevcut ForemanTests projesinin derlediği kaynağın aynısından üretilir (ProjectReference yolu)", () =>
             {
@@ -426,7 +426,7 @@ namespace ForemanAppTests
                 Eq("LM Studio · llama-3.2-3b-instruct", ShellPresenter.Connection(ok).Text, "metin");
                 Eq(ConnectionState.Connected, ShellPresenter.Connection(ok).State, "bağlı");
                 CoreVersionViewModel v = ShellPresenter.CoreVersion();
-                True(v.IsExpected && v.Label.StartsWith("A paketi + BuildValidator (7595cba0"), "sürüm etiketi: " + v.Label);
+                True(v.IsExpected && v.Label.StartsWith("A paketi + BuildValidator (3f3112cc"), "sürüm etiketi: " + v.Label);
             });
             T("P-8: LmStudioProbe — sahte sunucuya karşı model listesini okur; kapalı porta karşı ulaşılamıyor döner (model çağrısı yapmaz)", () =>
             {
@@ -464,7 +464,7 @@ namespace ForemanAppTests
         /// <summary>Main'in 3. adımının birebir aynısı: aynı ajanlarla doğrudan çekirdek çağrısı.</summary>
         private static PipelineResult RunReferenceLoop(Scenario sc)
         {
-            return Run(QualityPipeline.RunQualityLoopAsync(sc.Developer, sc.Security, sc.Reviewer, ExpectedDeveloperInput, 2,
+            return Run(QualityPipeline.RunQualityLoopAsync(sc.Developer, sc.Security, sc.Reviewer, ExpectedDeveloperInput, 3,
                 buildValidator: BuildValidator.Validate));
         }
 
@@ -541,7 +541,7 @@ namespace ForemanAppTests
                 Eq(fo, o.ForemanAnalysis, "ForemanAnalysis aynen");
                 Scenario b = make();
                 b.Foreman.ExecuteTaskAsync(TaskTrim); b.Planner.ExecuteTaskAsync("x");
-                PipelineResult r = Run(QualityPipeline.RunQualityLoopAsync(b.Developer, b.Security, b.Reviewer, $"[KULLANICI GÖREVİ]\n{TaskTrim}\n\n[PLAN]\n{po}", 2, buildValidator: BuildValidator.Validate));
+                PipelineResult r = Run(QualityPipeline.RunQualityLoopAsync(b.Developer, b.Security, b.Reviewer, $"[KULLANICI GÖREVİ]\n{TaskTrim}\n\n[PLAN]\n{po}", 3, buildValidator: BuildValidator.Validate));
                 SameText(Fx.Signature(r), Fx.Signature(o.Pipeline!), "kayıtlar");
             });
             T("O-9: Foreman retry — 1. çağrı hata, 2. çağrı aynı girdiyle; olaylarda aynı adımın 2. çağrısı olarak görünür", () =>
@@ -587,7 +587,7 @@ namespace ForemanAppTests
                 RunOutcome o = RunOrch(sc, TaskText, dir, p);
                 Eq(GateStatus.Fail, o.FinalGate, "karar");
                 var bv = p.Events.Where(e => e.Stage == PipelineStage.BuildValidation && e.State == StageState.Started).Select(e => e.Attempt).ToList();
-                True(bv.SequenceEqual(new[] { 1, 2 }), "doğrulayıcı çağrıları: " + string.Join(",", bv));
+                True(bv.SequenceEqual(new[] { 1, 2, 3 }), "doğrulayıcı çağrıları: " + string.Join(",", bv));
                 True(o.Pipeline!.Attempts.All(a => a.BuildValidation != null && a.BuildValidation.Status == BuildValidationStatus.Failed), "kayıtlar");
                 Eq(0, sc.Security.Calls + sc.Reviewer.Calls, "Security/Reviewer atlanır");
                 True(!o.FilesWritten && !File.Exists(Path.Combine(dir, "Generated_Library.cs")), "dosya yazılmaz");
@@ -757,7 +757,7 @@ namespace ForemanAppTests
                 Eq(1, d.Fail, "FAIL");
                 Eq(1, d.EarlyStops, "erken durma");
                 Eq(1, d.FilesWritten, "yazılan");
-                Eq(2, d.BuildFailures, "derleme hatası (2 deneme)");
+                Eq(3, d.BuildFailures, "derleme hatası (3 deneme)");
                 Eq(TaskTrim, r.Entries[0].Task, "görev metni (Türkçe karakterler)");
                 Eq(CoreInfo.ExpectedProgramSha256, r.Entries[0].CoreSha256, "çekirdek hash kaydı");
             });
@@ -862,7 +862,7 @@ namespace ForemanAppTests
                 Eq("Eklendi", Row(vm, "Sonuç", "Denetim raporu").StateText, "denetim");
                 Eq(StatusKind.Success, vm.OverallKind, "genel");
                 True(vm.DecisionReasons.SequenceEqual(o.Pipeline!.FinalDecision.Reasons), "gerekçeler çekirdekten aynen");
-                True(vm.Groups[1].Title == "Deneme 1 / 2" && vm.Groups[2].Title == "Deneme 2 / 2", "başlıklar: " + string.Join(",", vm.Groups.Select(g => g.Title)));
+                True(vm.Groups[1].Title == "Deneme 1 / 3" && vm.Groups[2].Title == "Deneme 2 / 3", "başlıklar: " + string.Join(",", vm.Groups.Select(g => g.Title)));
             });
             T("W-4: Foreman iki kez hata — Foreman 'Hata' (2 çağrı), Planner 'Çalışmadı', deneme grubu yok; denetim 'Yazılmadı' ve nedeni; çekirdeğin hata metni gösterilir", () =>
             {
@@ -887,9 +887,9 @@ namespace ForemanAppTests
             });
             T("W-6: bitmiş akışta kesin kaynak çekirdeğin kaydıdır — olaylar eksik olsa da satırlar AttemptRecord'dan gelir", () =>
             {
-                var (o, ev) = RunWithEvents(new Scenario(new[] { Fx.ForemanOut }, new[] { Fx.PlannerOut }, new[] { Fx.Sqli, Fx.Sqli }, new[] { Fx.SecurityOut }, new[] { Fx.ReviewerPass }));
+                var (o, ev) = RunWithEvents(new Scenario(new[] { Fx.ForemanOut }, new[] { Fx.PlannerOut }, new[] { Fx.Sqli, Fx.Sqli, Fx.Sqli }, new[] { Fx.SecurityOut }, new[] { Fx.ReviewerPass }));
                 WorkflowViewModel vm = WorkflowPresenter.Build(Replay(ev, 0, o), DateTime.UtcNow);
-                Eq(2, vm.Groups.Count(g => g.Title.StartsWith("Deneme")), "iki deneme (kayıttan)");
+                Eq(3, vm.Groups.Count(g => g.Title.StartsWith("Deneme")), "üç deneme (kayıttan)");
                 Eq("Engelleyici bulgu", Row(vm, "Deneme 1", "SAST").StateText, "SAST");
                 Eq(StatusKind.Danger, vm.OverallKind, "FAIL");
                 Eq("Yazılmadı", Row(vm, "Sonuç", "Dosya yayını").StateText, "yayın");
@@ -917,7 +917,7 @@ namespace ForemanAppTests
                 True(!TaskPresenter.CanRun("görev", bad, false).CanRun, "geçersiz klasör");
                 True(TaskPresenter.CanRun("görev", ok, false).CanRun, "geçerli");
                 RunConditionsViewModel c = TaskPresenter.RunConditions();
-                True(c.Endpoint == CoreInfo.ApiEndpoint && c.Timeout.StartsWith("300") && c.MaxAttempts.StartsWith("2") && c.CoreIsExpected, "koşullar");
+                True(c.Endpoint == CoreInfo.ApiEndpoint && c.Timeout.StartsWith("300") && c.MaxAttempts.StartsWith("3") && c.CoreIsExpected, "koşullar");
                 Eq(3, SampleTasks.All.Count, "örnek görev");
                 // Gerçek model testindeki (ForemanLlmRunner) görev metinlerinin aynısı
                 string[] expectedTasks =
@@ -1042,13 +1042,13 @@ namespace ForemanAppTests
             });
             T("OP-2: FAIL — onaylı sürüm YOK; tüm denemeler 'ONAYLANMAMIŞ' şeritli; kopyalama başlığı C#'ta // ve SQL'de -- ile başlar", () =>
             {
-                RunOutcome o = RunOrch(new Scenario(new[] { Fx.ForemanOut }, new[] { Fx.PlannerOut }, new[] { Fx.Sqli, Fx.Sqli }, new[] { Fx.SecurityOut }, new[] { Fx.ReviewerPass }), TaskText, Fx.TempDir());
+                RunOutcome o = RunOrch(new Scenario(new[] { Fx.ForemanOut }, new[] { Fx.PlannerOut }, new[] { Fx.Sqli, Fx.Sqli, Fx.Sqli }, new[] { Fx.SecurityOut }, new[] { Fx.ReviewerPass }), TaskText, Fx.TempDir());
                 Eq(GateStatus.Fail, o.FinalGate, "karar");
                 CodeOutputViewModel cs = OutputPresenter.Build(Finished(o), CodeKind.CSharp);
                 True(cs.Variants.All(v => v.Key != "approved"), "onaylı yok");
-                Eq(2, cs.Variants.Count, "iki deneme");
+                Eq(3, cs.Variants.Count, "üç deneme");
                 True(cs.Variants.All(v => !v.IsApproved && v.Banner.StartsWith("ONAYLANMAMIŞ") && v.CopyHeader.StartsWith("// ONAYLANMAMIŞ KOD")), "şerit ve başlık");
-                Eq("attempt2", cs.DefaultKey, "varsayılan son deneme");
+                Eq("attempt3", cs.DefaultKey, "varsayılan son deneme");
                 Eq(CodeSections.From(Fx.Sqli).CSharp, cs.Variants[0].Code, "deneme kodu Developer çıktısından");
                 CodeOutputViewModel sql = OutputPresenter.Build(Finished(o), CodeKind.Sql);
                 True(sql.Variants.All(v => v.CopyHeader.StartsWith("-- ONAYLANMAMIŞ KOD")), "SQL başlığı");
@@ -1714,7 +1714,7 @@ namespace ForemanAppTests
                 var store = new RunHistoryStore(path);
                 RunOutcome pass = RunOrch(Scenario.Pass(), TaskText, Fx.TempDir());
                 System.Threading.Thread.Sleep(20);
-                RunOutcome fail = RunOrch(new Scenario(new[] { Fx.ForemanOut }, new[] { Fx.PlannerOut }, new[] { Fx.BuildBroken, Fx.BuildBroken }, new[] { Fx.SecurityOut }, new[] { Fx.ReviewerPass }), "FAIL görevi", Fx.TempDir());
+                RunOutcome fail = RunOrch(new Scenario(new[] { Fx.ForemanOut }, new[] { Fx.PlannerOut }, new[] { Fx.BuildBroken, Fx.BuildBroken, Fx.BuildBroken }, new[] { Fx.SecurityOut }, new[] { Fx.ReviewerPass }), "FAIL görevi", Fx.TempDir());
                 System.Threading.Thread.Sleep(20);
                 RunOutcome fore = RunOrch(new Scenario(new[] { "Hata: a", "Hata: b" }, new string[0], new string[0], new string[0], new string[0]), "Foreman görevi", Fx.TempDir());
                 foreach (RunOutcome o in new[] { pass, fail, fore }) store.Append(RunHistoryEntry.From(o, CoreInfo.ProgramSha256));
@@ -1724,7 +1724,7 @@ namespace ForemanAppTests
                 Eq("1", V("PASS"), "pass");
                 Eq("1", V("FAIL"), "fail");
                 Eq("1", V("ERROR / erken"), "error+erken");
-                Eq("2", V("Derleme hatası"), "derleme hatası (2 deneme)");
+                Eq("3", V("Derleme hatası"), "derleme hatası (3 deneme)");
                 Eq("0", V("Engelleyici SAST"), "engelleyici");
                 True(V("Ortalama süre") != "—", "ortalama süre");
                 True(vm.Recent.Select(r => r.Task).SequenceEqual(new[] { "Foreman görevi", "FAIL görevi", TaskTrim }), "sıra: " + string.Join(" | ", vm.Recent.Select(r => r.Task)));
@@ -1751,7 +1751,7 @@ namespace ForemanAppTests
                 True(vm.CoreSha256 == CoreInfo.ExpectedProgramSha256 && vm.CoreIsExpected && vm.HasBuildValidator && vm.HasPromptAPackage, "çekirdek");
                 True(!vm.OutputFolder.IsValid, "proje içi klasör geçersiz");
                 True(vm.FixedValuesNote.Contains("arayüzden değiştirilemez") && vm.FixedValuesNote.Contains("kapatılamaz"), "not");
-                True(vm.Conditions.Timeout.StartsWith("300") && vm.Conditions.MaxAttempts.StartsWith("2"), "koşullar");
+                True(vm.Conditions.Timeout.StartsWith("300") && vm.Conditions.MaxAttempts.StartsWith("3"), "koşullar");
                 Eq("1 dk 05 sn", DashboardPresenter.FormatDuration(65), "süre biçimi");
                 Eq("12.5 sn", DashboardPresenter.FormatDuration(12.5), "süre biçimi sn");
                 Eq("8.2 dk", DashboardPresenter.FormatCompact(492), "kısa biçim dk");
@@ -1872,8 +1872,8 @@ namespace ForemanAppTests
                         True(File.ReadAllText(o.AuditReportPath).Contains("ham çıktı `KARAR: PASS`"), "denetimde Reviewer'ın HAM çıktısı"); Eq("KARAR: PASS", o.Pipeline!.Attempts[0].RawReviewerOutput, "RawReviewerOutput"); });
                 H("H-2: Main ↔ orkestratör: derleme hatası [B1] → düzeltme → PASS",
                     new[] { F, P, B, G, S, RP }, o => Eq(2, o.Pipeline!.AttemptsUsed, "deneme"));
-                H("H-3: Main ↔ orkestratör: Reviewer iki kez FAIL → FAIL, dosya yok",
-                    new[] { F, P, G, S, RF, G, S, RF }, o => { Eq(GateStatus.Fail, o.FinalGate, "karar"); True(!o.FilesWritten, "yazılmadı");
+                H("H-3: Main ↔ orkestratör: Reviewer üç kez FAIL → FAIL, dosya yok",
+                    new[] { F, P, G, S, RF, G, S, RF, G, S, RF }, o => { Eq(GateStatus.Fail, o.FinalGate, "karar"); True(!o.FilesWritten, "yazılmadı");
                         Eq(Fx.ReviewerFail, o.Pipeline!.Attempts[1].RawReviewerOutput, "RawReviewerOutput (çok satırlı ham çıktı)"); });
                 H("H-4: Main ↔ orkestratör: Foreman sunucu hatası (500) iki kez → görev biter, denetim yazılmaz",
                     new[] { E, E }, o => Eq(RunStatus.ForemanFailed, o.Status, "durum"));
@@ -1893,11 +1893,11 @@ namespace ForemanAppTests
                         Eq("PASS", Row(wf, "Deneme 2", "Karar kapısı").StateText, "akış: deneme 2");
                         True(AuditPresenter.Build(Finished(o)).Attempts[0].NotRunReason.Contains("SQL kod bloğu yok"), "derleme ekranı nedeni");
                     });
-                H("H-9: Main ↔ orkestratör: SQL bloğu iki denemede de eksik → ERROR, Security/Reviewer yok, dosya yazılmaz",
-                    new[] { F, P, NS, NS }, o =>
+                H("H-9: Main ↔ orkestratör: SQL bloğu üç denemede de eksik → ERROR, Security/Reviewer yok, dosya yazılmaz",
+                    new[] { F, P, NS, NS, NS }, o =>
                     {
                         Eq(GateStatus.Error, o.FinalGate, "karar");
-                        Eq(2, o.Pipeline!.AttemptsUsed, "deneme");
+                        Eq(3, o.Pipeline!.AttemptsUsed, "deneme");
                         True(!o.FilesWritten && !File.Exists(Path.Combine(o.OutputDirectory, "Generated_Library.cs")), "dosya yok");
                         True(o.Pipeline.Attempts.All(a => !a.SecurityAgentRan && !a.ReviewerAgentRan), "Security/Reviewer çalışmadı");
                     });
@@ -1923,6 +1923,19 @@ namespace ForemanAppTests
                         True(!a.Scan!.BlockingFindings.Any(), "yankıdaki sabit parola değerlendirilmez");
                         string cs = File.ReadAllText(Path.Combine(o.OutputDirectory, "Generated_Library.cs"));
                         True(!cs.Contains(EchoMarker) && !File.ReadAllText(Path.Combine(o.OutputDirectory, "Generated_Database.sql")).Contains("Yanki"), "diske yalnızca değerlendirilen kod yazılır");
+                    });
+
+                ScriptedReply FK = ScriptedReply.Ok(Fx.ForemanOut + "\nKAPSAM: Rol yönetimi, Bildirim, Raporlama");
+                ScriptedReply PR = ScriptedReply.Ok("VERİ SÖZLEŞMESİ:\n- Kullanici(Id, KullaniciAdi, SifreHash)\n- Hesap(Id, KullaniciId, Iban, Bakiye)\n- Rol(Id, Ad)\nGÖREVLER:\n1. Havale\n2. Rol tabanlı yetkilendirme");
+                H("H-11: Main ↔ orkestratör (gerçek ForemanAgent/PlannerAgent): Foreman'ın kopyaladığı 'KAPSAM: Rol yönetimi…' satırı Planner'a, görevde istenmeyen Rol varlığı/görevi Developer'a gitmez (gerçek günlük #4)",
+                    new[] { FK, PR, G, S, RP }, o =>
+                    {
+                        Eq(GateStatus.Pass, o.FinalGate, "karar");
+                        List<string> req = server.RequestBodies.ToList();
+                        True(!req[1].Contains("KAPSAM: Rol") && req[1].Contains("ALAN: bankacılık"), "Planner isteğinde KAPSAM satırı yok, analiz var");
+                        True(!req[2].Contains("Rol(Id") && !req[2].Contains("Rol tabanlı") && req[2].Contains("Hesap(Id, KullaniciId, Iban, Bakiye)") &&
+                             req[2].Contains("istenmediği için plandan çıkarıldı: Rol yönetimi"), "Developer isteğinde Rol yok, not var");
+                        True(!o.ForemanAnalysis!.Contains("KAPSAM") && !o.PlannerTasks!.Contains("Rol(Id"), "kayıtlı analiz/plan süzülmüş");
                     });
 
                 T("H-7: uçtan uca arayüz yolu (gerçek ajanlar + sahte LM): RunCoordinator → orkestratör → sunucular; [B1]→PASS akışı tüm ekran modellerinde çekirdekle tutarlı", () =>

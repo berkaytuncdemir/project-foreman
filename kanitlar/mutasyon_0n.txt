@@ -1,0 +1,6 @@
+S ad düzeltmesi kapalı: YAKALANDI -> ['SF-17']
+T iyileşme şartı yok: YAKALANDI -> ['SF-16']
+U belirsiz aday kontrolü yok: YAKALANDI -> ['SF-16']
+V BCL adına çevirme serbest: YAKALANDI -> ['SF-16']
+W kapsam dışı yetki kuralı yok: YAKALANDI -> ['SF-18']
+X kapsam kuralı kod kontrolü yok: YAKALANDI -> ['SF-18']

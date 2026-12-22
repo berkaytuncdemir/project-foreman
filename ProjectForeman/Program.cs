@@ -95,11 +95,865 @@ namespace ProjectForeman
     }
 
     // ---------------------------
+    // ScopeGuard: kullanıcı görevinde istenmeyen isteğe bağlı özellikleri (rol yönetimi, bildirim, raporlama, anahtar saklama)
+    // Foreman/Planner çıktısından deterministik olarak çıkarır ve Developer kodunda bulur.
+    // Gerçek qwen3.5 günlüğü (22.12.2026): Foreman, talimattaki "(ör. bildirim, rol yönetimi, raporlama)" örneğini
+    // "KAPSAM: Rol yönetimi, Bildirim, Raporlama" satırı olarak kopyaladı; Planner bunu kapsam sanıp Rol varlığı ekledi;
+    // Developer içi boş RolKontrol yazdı; Security CWE-285/862 dedi; iki deneme de FAIL.
+    // ---------------------------
+    public static class ScopeGuard
+    {
+        public sealed class FeatureGroup
+        {
+            public FeatureGroup(string name, string pattern)
+            {
+                Name = name;
+                Pattern = new Regex(pattern, RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+            }
+
+            public string Name { get; }
+            public Regex Pattern { get; }
+        }
+
+        private const string B = @"(?<![\p{L}\p{N}])";
+        private const string E = @"(?![\p{L}\p{N}])";
+
+        public static readonly FeatureGroup[] Groups =
+        {
+            new FeatureGroup("Rol yönetimi", B + @"(rol|roller|rolü|rolleri|rolün|rolünü|role|roles|admin|yönetici|yöneticiler)" + E),
+            new FeatureGroup("Bildirim", B + @"(bildirim\p{L}*|notification\p{L}*)" + E),
+            new FeatureGroup("Raporlama", B + @"(rapor\p{L}*|report\p{L}*)" + E),
+            new FeatureGroup("Anahtar saklama", B + @"(anahtar\s*[cç]ift\p{L}*|özel\s*anahtar\p{L}*|private\s*key\p{L}*|key\s*pair\p{L}*|anahtar\s*kasa\p{L}*)" + E),
+        };
+
+        private static readonly System.Globalization.CultureInfo Tr = new System.Globalization.CultureInfo("tr-TR");
+
+        /// <summary>CamelCase/PascalCase adları sözcüklere ayırır ve Türkçe küçük harfe çevirir (RolKontrol → "rol kontrol").</summary>
+        public static string Words(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            string split = Regex.Replace(text, @"(?<=[\p{Ll}\p{N}])(?=\p{Lu})", " ", RegexOptions.None, SecurityPolicy.RegexTimeout);
+            split = split.Replace('_', ' ');
+            return split.ToLower(Tr);
+        }
+
+        /// <summary>Kullanıcı görevinde geçmeyen (dolayısıyla izin verilmeyen) özellik grupları.</summary>
+        public static List<FeatureGroup> DisallowedGroups(string userTask)
+        {
+            string t = Words(userTask ?? string.Empty);
+            return Groups.Where(g => !g.Pattern.IsMatch(t)).ToList();
+        }
+
+        public static FeatureGroup? Match(string text, List<FeatureGroup> disallowed)
+        {
+            string w = Words(text);
+            return disallowed.FirstOrDefault(g => g.Pattern.IsMatch(w));
+        }
+
+        /// <summary>"[KULLANICI GÖREVİ]" bloğundaki özgün görev metni (yoksa null).</summary>
+        public static string? ExtractUserTask(string input)
+        {
+            if (string.IsNullOrEmpty(input)) return null;
+            string n = input.Replace("\r", string.Empty);
+            const string tag = "[KULLANICI GÖREVİ]";
+            int i = n.IndexOf(tag, StringComparison.Ordinal);
+            if (i < 0) return null;
+            string rest = n.Substring(i + tag.Length);
+            int next = Regex.Match(rest, @"\n\[[^\]\n]+\]", RegexOptions.None, SecurityPolicy.RegexTimeout).Index;
+            if (next > 0) rest = rest.Substring(0, next);
+            rest = rest.Trim();
+            return rest.Length == 0 ? null : rest;
+        }
+
+        private static readonly string[] ForemanLabels = { "ALAN", "VARLIKLAR", "İŞLEMLER", "ISLEMLER", "GÜVENLİK", "GUVENLIK" };
+
+        /// <summary>
+        /// Foreman çıktısında yalnızca ALAN/VARLIKLAR/İŞLEMLER/GÜVENLİK satırları tutulur (talimattan kopyalanan KAPSAM vb. satırlar Planner'a gitmez);
+        /// VARLIKLAR ve İŞLEMLER listelerinden görevde istenmeyen özellik öğeleri çıkarılır. Hiç etiketli satır yoksa metin değişmez.
+        /// </summary>
+        public static string FilterForeman(string userTask, string analysis)
+        {
+            if (string.IsNullOrWhiteSpace(analysis)) return analysis ?? string.Empty;
+            List<FeatureGroup> disallowed = DisallowedGroups(userTask);
+            string[] lines = analysis.Replace("\r", string.Empty).Split('\n');
+            var kept = new List<string>();
+            bool anyLabel = false;
+            foreach (string raw in lines)
+            {
+                string line = raw.Trim();
+                string? label = ForemanLabels.FirstOrDefault(l => line.StartsWith(l + ":", StringComparison.OrdinalIgnoreCase));
+                if (label == null) continue;
+                anyLabel = true;
+                if (label.StartsWith("VARLIK", StringComparison.Ordinal) || label.StartsWith("İŞLEM", StringComparison.Ordinal) || label.StartsWith("ISLEM", StringComparison.Ordinal))
+                {
+                    string body = line.Substring(label.Length + 1);
+                    List<string> items = body.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+                    List<string> keepItems = items.Where(x => Match(x, disallowed) == null).ToList();
+                    if (keepItems.Count != items.Count)
+                    {
+                        line = label + ": " + string.Join(", ", keepItems);
+                    }
+                }
+
+                kept.Add(line);
+            }
+
+            if (!anyLabel) return analysis;
+            string result = string.Join("\n", kept);
+            return result.Trim() == analysis.Replace("\r", string.Empty).Trim() ? analysis : result;
+        }
+
+        /// <summary>
+        /// Planner planından görevde istenmeyen özellik varlıklarını (ör. Rol), bunlara ait alanları (RolId) ve görev maddelerini çıkarır;
+        /// planın kendi "KAPSAM" satırı böyle bir özellik anıyorsa o satır da çıkarılır. Hiçbir şey çıkarılmazsa metin AYNEN döner.
+        /// </summary>
+        public static string FilterPlan(string userTask, string plan)
+        {
+            if (string.IsNullOrWhiteSpace(plan) || string.IsNullOrWhiteSpace(userTask)) return plan ?? string.Empty;
+            List<FeatureGroup> disallowed = DisallowedGroups(userTask);
+            if (disallowed.Count == 0) return plan;
+
+            string text = plan.Replace("\r", string.Empty);
+            var removed = new SortedSet<string>(StringComparer.Ordinal);
+            var outLines = new List<string>();
+            string section = string.Empty;
+            var contractEntities = new List<string>();
+            var tasks = new List<string>();
+            string contractLabel = "VERİ SÖZLEŞMESİ:";
+            string tasksLabel = "GÖREVLER:";
+
+            void FlushContract()
+            {
+                if (contractEntities.Count == 0) return;
+                var keptEntities = new List<string>();
+                foreach (string ent in contractEntities)
+                {
+                    // Biçimler: "Ad: Id int, Alan tür" veya "Ad(Id, Alan, ...)"
+                    int sep = ent.IndexOfAny(new[] { ':', '(' });
+                    string name = sep > 0 ? ent.Substring(0, sep).Trim() : ent.Trim();
+                    FeatureGroup? g = Match(name, disallowed);
+                    if (g != null) { removed.Add(g.Name); continue; }
+                    if (sep > 0)
+                    {
+                        bool paren = ent[sep] == '(';
+                        string body = ent.Substring(sep + 1).Trim();
+                        if (paren && body.EndsWith(")", StringComparison.Ordinal)) body = body.Substring(0, body.Length - 1);
+                        List<string> fields = body.Split(',').Select(f => f.Trim()).Where(f => f.Length > 0).ToList();
+                        List<string> keptFields = new List<string>();
+                        foreach (string f in fields)
+                        {
+                            string fname = f.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? f;
+                            FeatureGroup? fg = Match(fname, disallowed);
+                            if (fg != null) { removed.Add(fg.Name); continue; }
+                            keptFields.Add(f);
+                        }
+
+                        keptEntities.Add(paren ? name + "(" + string.Join(", ", keptFields) + ")" : name + ": " + string.Join(", ", keptFields));
+                    }
+                    else
+                    {
+                        keptEntities.Add(ent.Trim());
+                    }
+                }
+
+                outLines.Add(contractLabel + " " + string.Join("; ", keptEntities));
+                contractEntities.Clear();
+            }
+
+            void FlushTasks()
+            {
+                if (tasks.Count == 0) return;
+                var keptTasks = new List<string>();
+                foreach (string t in tasks)
+                {
+                    FeatureGroup? g = Match(t, disallowed);
+                    if (g != null) { removed.Add(g.Name); continue; }
+                    keptTasks.Add(t);
+                }
+
+                outLines.Add(tasksLabel + " " + string.Join(" ", keptTasks.Select((t, i) => (i + 1) + ". " + t)));
+                tasks.Clear();
+            }
+
+            foreach (string raw in text.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.StartsWith(contractLabel, StringComparison.OrdinalIgnoreCase) || line.StartsWith("VERI SOZLESMESI:", StringComparison.OrdinalIgnoreCase))
+                {
+                    FlushTasks();
+                    section = "contract";
+                    line = line.Substring(line.IndexOf(':') + 1).Trim();
+                }
+                else if (line.StartsWith(tasksLabel, StringComparison.OrdinalIgnoreCase) || line.StartsWith("GOREVLER:", StringComparison.OrdinalIgnoreCase))
+                {
+                    FlushContract();
+                    section = "tasks";
+                    line = line.Substring(line.IndexOf(':') + 1).Trim();
+                }
+                else if (Regex.IsMatch(line, @"^[\p{Lu}İĞÜŞÖÇ ]{3,}:", RegexOptions.None, SecurityPolicy.RegexTimeout))
+                {
+                    // Başka bir etiketli satır (ör. planın kendi KAPSAM satırı)
+                    FlushContract();
+                    FlushTasks();
+                    section = string.Empty;
+                    FeatureGroup? g = Match(line, disallowed);
+                    if (g != null) { removed.Add(g.Name); continue; }
+                    outLines.Add(line);
+                    continue;
+                }
+
+                if (section == "contract")
+                {
+                    bool bullet = Regex.IsMatch(line, @"^[-*•]", RegexOptions.None, SecurityPolicy.RegexTimeout);
+                    foreach (string part in line.Split(';'))
+                    {
+                        string p = part.Trim().TrimStart('-', '*', '•').Trim();
+                        if (p.Length == 0) continue;
+                        bool startsEntity = bullet || p.Contains(':') ||
+                                            Regex.IsMatch(p, @"^[\p{L}_][\p{L}\p{N}_]*\s*\(", RegexOptions.None, SecurityPolicy.RegexTimeout);
+                        if (startsEntity || contractEntities.Count == 0) contractEntities.Add(p);
+                        else contractEntities[contractEntities.Count - 1] += ", " + p;
+                        bullet = false;
+                    }
+                }
+                else if (section == "tasks")
+                {
+                    foreach (string item in Regex.Split(line, @"(?:(?<=^)|(?<=\s))\d+[.)]\s+", RegexOptions.None, SecurityPolicy.RegexTimeout))
+                    {
+                        string it = item.Trim().TrimStart('-', '*', '•').Trim();
+                        if (it.Length > 0) tasks.Add(it);
+                    }
+                }
+                else if (line.Length > 0)
+                {
+                    outLines.Add(line);
+                }
+            }
+
+            FlushContract();
+            FlushTasks();
+            if (removed.Count == 0) return plan;
+            outLines.Add("NOT: Kullanıcı görevinde istenmediği için plandan çıkarıldı: " + string.Join(", ", removed) +
+                         ". Bunlar için sınıf, metot, alan veya tablo yazma.");
+            return string.Join("\n", outLines);
+        }
+
+        private static readonly Regex TypeDecl = new Regex(@"\b(?:class|record|struct|interface|enum)\s+([A-Za-z_\p{L}][\w\p{L}]*)",
+            RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+        private static readonly Regex MethodDecl = new Regex(
+            @"\b(?:public|private|protected|internal)\s+(?:static\s+|async\s+|virtual\s+|override\s+)*[\w<>\[\],\.\?\s\(\)]+?\s+([A-Za-z_\p{L}][\w\p{L}]*)\s*\(",
+            RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+
+        /// <summary>Developer kodunda görevde istenmeyen özelliğe ait tür ve metot adları (ör. "Rol (sınıf)", "RolKontrol (metot)").</summary>
+        public static List<string> UnrequestedIdentifiers(string userTask, string csharpCode)
+        {
+            var list = new List<string>();
+            if (string.IsNullOrWhiteSpace(csharpCode) || string.IsNullOrWhiteSpace(userTask)) return list;
+            List<FeatureGroup> disallowed = DisallowedGroups(userTask);
+            if (disallowed.Count == 0) return list;
+            foreach (Match m in TypeDecl.Matches(csharpCode))
+            {
+                string id = m.Groups[1].Value;
+                if (Match(id, disallowed) != null && !list.Contains(id + " (sınıf)")) list.Add(id + " (sınıf)");
+            }
+
+            foreach (Match m in MethodDecl.Matches(csharpCode))
+            {
+                string id = m.Groups[1].Value;
+                if (Match(id, disallowed) != null && !list.Contains(id + " (metot)")) list.Add(id + " (metot)");
+            }
+
+            return list;
+        }
+    }
+
+    // ---------------------------
+    // SecurityFindingFilter: LLM Security raporundaki iddiaları koda göre DETERMİNİSTİK olarak doğrular ve yalnızca
+    // dayanağı olan bulguları Reviewer'a iletir. Gerçek günlükler #4 ve #5 (22.12.2026): 9B model, kodda olmayan SQL için CWE-89,
+    // atomiklik/tablo tasarımı için CWE-327, kendi içinde "risk yoktur" diyen CWE-287 yazdı; Reviewer her satırı FAIL saydı.
+    // - Yetkilendirme/kimlik doğrulama iddiaları (IDOR, CWE-284/285/287/639/862/863...): AuthProof kodda kanıtlanırsa düşer.
+    // - Tutar/girdi iddiaları: AmountProof (her tutar parametresi <= 0 için reddediliyor) kanıtlanırsa düşer.
+    // - Kriptografi/parola iddiaları: kodda zayıf algoritma, SAST bulgusu veya KDF'siz parola yoksa düşer.
+    // - CWE-89/798: çalıştırılan SQL / sabit sır yoksa düşer. Prototipte engelleyici olmayan CWE'ler düşer.
+    // Kanıtlar BAŞARISIZSA iddia (etiketi ne olursa olsun) Reviewer'a gider. SAST, BuildValidator ve SecurityGate DEĞİŞMEZ.
+    // ---------------------------
+    public static class SecurityFindingFilter
+    {
+        public static readonly HashSet<int> AuthCwes = new HashSet<int> { 284, 285, 287, 288, 290, 306, 307, 384, 613, 639, 640, 862, 863 };
+        public static readonly HashSet<int> AmountCwes = new HashSet<int> { 20, 129, 190, 191, 840, 841, 1284 };
+        public static readonly HashSet<int> CryptoCwes = new HashSet<int> { 256, 257, 259, 312, 321, 326, 327, 328, 329, 759, 760, 916 };
+        public static readonly HashSet<int> RandomCwes = new HashSet<int> { 330, 338 };
+
+        public const string NoFindingLine = "[DETERMİNİSTİK DOĞRULAMA] Security bulguları kodla doğrulandı; dayanağı olan açık bulgu kalmadı.";
+
+        private static readonly Regex CweLine = new Regex(@"^\s*(?:[-*•]\s*)?\[CWE-(\d+)\]", RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+        private static readonly Regex AuthText = new Regex(@"(?i)\bidor\b|yetkisiz|yetkilendirme|kimlik\s*doğrula|authori[sz]|authenticat|başkasının\s*hesab|kurban",
+            RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+        private static readonly Regex AmountText = new Regex(@"(?i)negatif|sıfır\s*(veya|ya da)?\s*negatif|tutar\s*(kontrol|doğrula)|miktar\s*(kontrol|doğrula)|amount\s*valid|<=\s*0",
+            RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+        private static readonly Regex Hedge = new Regex(
+            @"(?i)riski?\s*(yoktur|yok|bulunmamaktadır|teoriktir)|teorik|açık(lık)?\s*değil|zafiyet\s*değil|sorun\s*değil|açıklama\s*değildir|önerilmez|uygundur|doğru\s*(uygulan|kullanıl)",
+            RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+        private static readonly Regex SqlExecution = new Regex(
+            @"\b(SqlCommand|SqlConnection|DbCommand|DbConnection|ExecuteNonQuery|ExecuteReader|ExecuteScalar|FromSqlRaw|FromSqlInterpolated|ExecuteSqlRaw|ExecuteSqlInterpolated|SQLiteCommand|NpgsqlCommand|MySqlCommand|OleDbCommand|OdbcCommand)\b",
+            RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+        private static readonly Regex SecretLiteral = new Regex(
+            @"(?i)(sifre|şifre|parola|password|passwd|pwd|secret|apikey|api_key|token|anahtar|key)\w*\s*(==|=|:|\.Equals\s*\()\s*@?""[^""\r\n]{4,}""" +
+            @"|""[^""\r\n]{4,}""\s*==\s*\w*(sifre|şifre|parola|password|secret|key)\w*",
+            RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+        private static readonly Regex WeakCrypto = new Regex(@"\b(MD5|SHA1|SHA1Managed|SHA1CryptoServiceProvider|DES|TripleDES|RC2|RC4|CipherMode\.ECB)\b",
+            RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+        private static readonly Regex Kdf = new Regex(@"\b(Pbkdf2|Rfc2898DeriveBytes|PasswordHasher|BCrypt|Argon2|SCrypt)\b",
+            RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+
+        public sealed class Result
+        {
+            public string Text { get; set; } = string.Empty;
+            public List<string> Changes { get; } = new List<string>();
+            public bool AuthProven { get; set; }
+            public bool AmountProven { get; set; }
+            public string AuthDetail { get; set; } = string.Empty;
+        }
+
+        // Görevde kimlik doğrulama/kullanıcı kavramı yoksa (ör. "kütüphane kitap listesi") yetkilendirme iddiası kapsam dışıdır:
+        // kanıtlanması imkânsız bir iddia her görevi sonsuza dek FAIL ettirirdi.
+        private static readonly Regex AuthInTask = new Regex(
+            @"(?i)giri[sş]|login|oturum|session|yetki|kimlik|şifre|sifre|parola|password|kullanıcı|kullanici|user|üye|uye|müşteri|musteri|hesab|hesap|admin|rol\b|register|kayıt|kayit|cüzdan|cuzdan|wallet|banka|bank|para\b|ödeme|odeme|payment|transfer|bakiye|balance",
+            RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+
+        public static Result Apply(string report, string developerOutput, ScanResult? scan, string? userTask = null)
+        {
+            string codeForScope = CodeFenceParser.Parse(developerOutput ?? string.Empty).JoinKind("csharp");
+            bool authOutOfScope = userTask != null && !AuthInTask.IsMatch(userTask) && !CodeProofs.HasLoginMethod(codeForScope) &&
+                                  !Regex.IsMatch(codeForScope, @"(?i)sifre|şifre|parola|password|oturum|session|bakiye|balance", RegexOptions.None, SecurityPolicy.RegexTimeout);
+            var r = new Result { Text = report ?? string.Empty };
+            if (string.IsNullOrWhiteSpace(report)) return r;
+            string code = CodeFenceParser.Parse(developerOutput ?? string.Empty).JoinKind("csharp");
+            bool sqlExec = SqlExecution.IsMatch(code) || (scan != null && scan.Findings.Any(f => f.CweId == "CWE-89"));
+            bool secret = SecretLiteral.IsMatch(code) || (scan != null && scan.Findings.Any(f => f.CweId == "CWE-798"));
+            bool cryptoEvidence = WeakCrypto.IsMatch(code) ||
+                                  (scan != null && scan.Findings.Any(f => f.CweId == "CWE-327" || f.CweId == "CWE-256" || f.CweId == "CWE-916")) ||
+                                  (!Kdf.IsMatch(code) && Regex.IsMatch(code, @"(?i)sifre|şifre|parola|password", RegexOptions.None, SecurityPolicy.RegexTimeout));
+            bool weakRandom = Regex.IsMatch(code, @"\bnew\s+Random\s*\(", RegexOptions.None, SecurityPolicy.RegexTimeout);
+            r.AuthProven = CodeProofs.AuthProof(code, out string authDetail);
+            r.AuthDetail = authDetail;
+            r.AmountProven = CodeProofs.AmountProof(code);
+
+            var kept = new List<string>();
+            bool anyFinding = false;
+            bool droppedAny = false;
+            foreach (string raw in report.Replace("\r", string.Empty).Split('\n'))
+            {
+                string line = raw.TrimEnd();
+                string t = line.Trim();
+                if (t.Length == 0) continue;
+                if (t.StartsWith("[SAST", StringComparison.OrdinalIgnoreCase)) { kept.Add(line); continue; }
+
+                Match m = CweLine.Match(t);
+                bool isCwe = m.Success && int.TryParse(m.Groups[1].Value, out _);
+                int id = isCwe ? int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : 0;
+                bool auth = AuthCwes.Contains(id) || AuthText.IsMatch(t);
+                bool amount = (AmountCwes.Contains(id) && Regex.IsMatch(t, @"(?i)tutar|miktar|bakiye|amount|negatif|sıfır", RegexOptions.None, SecurityPolicy.RegexTimeout)) || AmountText.IsMatch(t);
+
+                string? drop = null;
+                if (auth)
+                {
+                    if (r.AuthProven) drop = "yetkilendirme kodla kanıtlandı: " + authDetail;
+                    else if (authOutOfScope) drop = "kullanıcı görevinde kimlik doğrulama/kullanıcı kavramı yok (kapsam dışı)";
+                }
+                else if (amount)
+                {
+                    if (r.AmountProven) drop = "tüm tutar parametreleri <= 0 için reddediliyor";
+                }
+                else if (!isCwe)
+                {
+                    // [ÖNERİ] (altyapı önerisi) Reviewer'a gitmez; etiketsiz açıklama satırları olduğu gibi kalır
+                    if (t.StartsWith("[ÖNERİ]", StringComparison.Ordinal)) drop = "öneri (açık değil)";
+                    else { kept.Add(line); continue; }
+                }
+                else if (id == 89) { if (!sqlExec) drop = "kodda çalıştırılan SQL yok"; }
+                else if (id == 798) { if (!secret) drop = "kodda sabit parola/anahtar değeri yok"; }
+                else if (CryptoCwes.Contains(id))
+                {
+                    // Base64'ü şifreleme sanan kod gerçek bir CWE-327'dir (gerçek günlük #1): satır Base64'ten söz ediyor ve kodda Base64 varsa kalır
+                    bool base64Claim = t.IndexOf("Base64", StringComparison.OrdinalIgnoreCase) >= 0 && code.Contains("Base64", StringComparison.Ordinal) &&
+                                       // KDF çıktısının (hash/salt) Base64 ile saklanması doğrudur (gerçek günlük #6); başka bir verinin Base64 ile "şifrelenmesi" değildir
+                                       !(Kdf.IsMatch(code) && Regex.IsMatch(t, @"(?i)\bsalt|tuz|hash", RegexOptions.None, SecurityPolicy.RegexTimeout));
+                    if (!cryptoEvidence && !base64Claim) drop = "kodda zayıf kriptografi veya KDF'siz parola yok";
+                }
+                else if (RandomCwes.Contains(id)) { if (!weakRandom) drop = "kodda System.Random kullanılmıyor"; }
+                else if (AmountCwes.Contains(id)) { if (Hedge.IsMatch(t)) drop = "somut açık anlatmıyor"; }
+                else drop = "prototip kapsamı dışında";
+
+                if (drop == null && isCwe && !auth && !amount && Hedge.IsMatch(t)) drop = "somut açık anlatmıyor";
+
+                if (drop == null)
+                {
+                    kept.Add(line);
+                    anyFinding = true;
+                }
+                else
+                {
+                    droppedAny = true;
+                    string label = isCwe ? "CWE-" + id : (t.StartsWith("[ÖNERİ]", StringComparison.Ordinal) ? "ÖNERİ" : "satır");
+                    if (isCwe || auth || amount) r.Changes.Add($"{label} düştü ({drop})");
+                }
+            }
+
+            if (r.Changes.Count == 0 && !droppedAny) return r;   // hiçbir bulgu düşmediyse rapor AYNEN kalır
+            if (!anyFinding) kept.Add(NoFindingLine);
+            r.Text = string.Join("\n", kept);
+            return r;
+        }
+    }
+
+    // ---------------------------
+    // CodeProofs: bellek içi prototip kodu için deterministik (Roslyn sözdizimi) güvenlik kanıtları.
+    // ---------------------------
+    public static class CodeProofs
+    {
+        private static readonly Regex LoginName = new Regex(@"(?i)^(giri[sş]|login|signin|oturumac)", RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+        private static readonly Regex RegisterName = new Regex(@"(?i)^(kayit|kayıt|register|signup|uyeol|üyeol)", RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+        private static readonly Regex SessionParam = new Regex(@"(?i)(oturum|session|token|anahtar)", RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+        private static readonly Regex ActorParam = new Regex(@"(?i)^(kaynak|gonderen|gönderen|gonderici|gönderici|odeyen|ödeyen|payer|sender|from|kullanici|kullanıcı|user|musteri|müşteri|hesap|account|email|eposta|mail)",
+            RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+        private static readonly Regex TargetParam = new Regex(@"(?i)^(hedef|alici|alıcı|target|to|receiver|recipient)", RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+        private static readonly Regex AmountParam = new Regex(@"(?i)(tutar|miktar|amount|ucret|ücret|fiyat|price|adet|quantity|bakiye)", RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+
+        private static Microsoft.CodeAnalysis.SyntaxNode? Parse(string code)
+        {
+            if (string.IsNullOrWhiteSpace(code)) return null;
+            return Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(code).GetRoot();
+        }
+
+        private static bool IsPublicInstance(Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax m)
+        {
+            return m.Modifiers.Any(x => x.Text == "public") && !m.Modifiers.Any(x => x.Text == "static");
+        }
+
+        /// <summary>
+        /// Oturum anahtarlı yetkilendirme kanıtı: bir sınıfta Dictionary&lt;string, …&gt; oturum tablosu var; giriş metodu KDF + FixedTimeEquals ile
+        /// doğrulayıp Guid anahtar üretir, tabloya yazar ve döndürür; kayıt/giriş dışındaki HER public metot, adı oturum/session/token/anahtar olan
+        /// string parametreyi bu tabloda ContainsKey/TryGetValue ile doğrular; işlemi yapanı seçen parametre (kaynak…, kullanici…, hesap…, email…)
+        /// varsa oturumdan elde edilen değerle karşılaştırılır. Herhangi bir koşul sağlanmazsa kanıt YOKTUR (false).
+        /// </summary>
+        public static bool AuthProof(string code, out string detail)
+        {
+            detail = string.Empty;
+            Microsoft.CodeAnalysis.SyntaxNode? root;
+            try { root = Parse(code); } catch { return false; }
+            if (root == null) return false;
+            bool anyProven = false;
+            foreach (var cls in root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>())
+            {
+                List<string> dicts = cls.Members.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.FieldDeclarationSyntax>()
+                    .Where(f => Regex.IsMatch(f.Declaration.Type.ToString().Replace(" ", string.Empty), @"^Dictionary<string,(int|long|Guid|string)>$",
+                        RegexOptions.None, SecurityPolicy.RegexTimeout))
+                    .SelectMany(f => f.Declaration.Variables.Select(v => v.Identifier.Text)).ToList();
+                List<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax> methods = cls.Members
+                    .OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>().Where(IsPublicInstance).ToList();
+                if (methods.Count == 0) continue;
+                if (dicts.Count == 0) { detail = cls.Identifier.Text + ": oturum tablosu yok"; return false; }
+
+                var logins = methods.Where(m => LoginName.IsMatch(m.Identifier.Text)).ToList();
+                if (logins.Count == 0) { detail = cls.Identifier.Text + ": giriş metodu yok"; return false; }
+                foreach (var login in logins)
+                {
+                    string body = login.Body?.ToString() ?? login.ExpressionBody?.ToString() ?? string.Empty;
+                    string ret = login.ReturnType.ToString().Replace(" ", string.Empty);
+                    bool ok = (ret == "string" || ret == "string?" || ret == "Guid" || ret == "Guid?") &&
+                              body.Contains("Guid.NewGuid", StringComparison.Ordinal) &&
+                              dicts.Any(d => body.Contains(d, StringComparison.Ordinal)) &&
+                              Regex.IsMatch(body, @"\b(Pbkdf2|Rfc2898DeriveBytes|PasswordHasher|BCrypt|Argon2)\b", RegexOptions.None, SecurityPolicy.RegexTimeout) &&
+                              body.Contains("FixedTimeEquals", StringComparison.Ordinal) &&
+                              ReturnsStoredSessionKey(body, dicts);
+                    if (!ok) { detail = login.Identifier.Text + ": oturum anahtarını KDF doğrulamasıyla üretip döndürmüyor"; return false; }
+                }
+
+                var checkedNames = new List<string>();
+                foreach (var m in methods)
+                {
+                    string name = m.Identifier.Text;
+                    if (LoginName.IsMatch(name) || RegisterName.IsMatch(name)) continue;
+                    string body = m.Body?.ToString() ?? m.ExpressionBody?.ToString() ?? string.Empty;
+                    var ps = m.ParameterList.Parameters.ToList();
+                    var session = ps.FirstOrDefault(p => p.Type != null && p.Type.ToString().TrimEnd('?') == "string" && SessionParam.IsMatch(p.Identifier.Text));
+                    if (session == null) { detail = name + ": oturum anahtarı parametresi yok"; return false; }
+                    string sp = Regex.Escape(session.Identifier.Text);
+                    string? dict = dicts.FirstOrDefault(d => Regex.IsMatch(body, Regex.Escape(d) + @"\s*\.\s*(ContainsKey|TryGetValue)\s*\(\s*" + sp + @"\b",
+                        RegexOptions.None, SecurityPolicy.RegexTimeout));
+                    if (dict == null) { detail = name + ": oturum anahtarını doğrulamıyor"; return false; }
+
+                    // Oturumdan elde edilen değişkenler: x = dict[p]  veya  TryGetValue(p, out var x)
+                    var sessionVars = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (Match mm in Regex.Matches(body, @"(\w+)\s*=\s*" + Regex.Escape(dict) + @"\s*\[\s*" + sp + @"\s*\]", RegexOptions.None, SecurityPolicy.RegexTimeout))
+                        sessionVars.Add(mm.Groups[1].Value);
+                    foreach (Match mm in Regex.Matches(body, Regex.Escape(dict) + @"\s*\.\s*TryGetValue\s*\(\s*" + sp + @"\s*,\s*out\s+(?:\w+\??\s+)?(\w+)", RegexOptions.None, SecurityPolicy.RegexTimeout))
+                        sessionVars.Add(mm.Groups[1].Value);
+
+                    foreach (var actor in ps.Where(p => p != session && ActorParam.IsMatch(p.Identifier.Text) && !TargetParam.IsMatch(p.Identifier.Text)))
+                    {
+                        // Parametrenin kendisi veya ondan türetilen değişken (ör. var g = _k.First(x => x.Email == gondericiEmail); … if (g.Id != kullaniciId))
+                        var actorNames = new List<string> { actor.Identifier.Text };
+                        foreach (Match dm in Regex.Matches(body, @"(?:var|[A-Z]\w*\??)\s+(\w+)\s*=\s*[^;]*\b" + Regex.Escape(actor.Identifier.Text) + @"\b[^;]*;",
+                                     RegexOptions.None, SecurityPolicy.RegexTimeout))
+                            actorNames.Add(dm.Groups[1].Value);
+                        // Aynı ifadede bağlama: _k.FirstOrDefault(u => u.Email == gondericiEmail && u.Id == kullaniciId) ve sonuç null ise istisna (gerçek PASS #9)
+                        bool boundInLookup = sessionVars.Any(v => Regex.Matches(body,
+                                @"(\w+)\s*=\s*[^;]*(==\s*" + Regex.Escape(actor.Identifier.Text) + @"\b|\b" + Regex.Escape(actor.Identifier.Text) + @"\s*==)[^;]*&&[^;]*(==\s*" + Regex.Escape(v) + @"\b|\b" + Regex.Escape(v) + @"\s*==)[^;]*;" +
+                                @"|(\w+)\s*=\s*[^;]*(==\s*" + Regex.Escape(v) + @"\b|\b" + Regex.Escape(v) + @"\s*==)[^;]*&&[^;]*(==\s*" + Regex.Escape(actor.Identifier.Text) + @"\b|\b" + Regex.Escape(actor.Identifier.Text) + @"\s*==)[^;]*;",
+                                RegexOptions.None, SecurityPolicy.RegexTimeout)
+                            .Cast<Match>()
+                            .Select(mm => mm.Groups[1].Success && mm.Groups[1].Value.Length > 0 ? mm.Groups[1].Value : mm.Groups[4].Value)
+                            .Any(x => Regex.IsMatch(body, @"if\s*\(\s*" + Regex.Escape(x) + @"\s*==\s*null\s*\)\s*throw\b", RegexOptions.None, SecurityPolicy.RegexTimeout)));
+                        bool tied = boundInLookup || actorNames.Any(a => sessionVars.Any(v => Regex.IsMatch(body,
+                            @"if\s*\([^\n]*(\b" + Regex.Escape(a) + @"\b[^\n]*(!=|==)[^\n]*\b" + Regex.Escape(v) + @"\b|\b" + Regex.Escape(v) + @"\b[^\n]*(!=|==)[^\n]*\b" + Regex.Escape(a) + @"\b)",
+                            RegexOptions.None, SecurityPolicy.RegexTimeout)));
+                        if (!tied) { detail = name + ": '" + actor.Identifier.Text + "' parametresi oturumdaki kullanıcıyla karşılaştırılmıyor"; return false; }
+                    }
+
+                    checkedNames.Add(name);
+                }
+
+                anyProven = true;
+                detail = "giriş KDF + FixedTimeEquals ile oturum anahtarı üretiyor; " +
+                         (checkedNames.Count == 0 ? "başka public metot yok" : string.Join(", ", checkedNames) + " oturum anahtarını doğruluyor");
+            }
+
+            if (!anyProven && detail.Length == 0) detail = "uygun sınıf yok";
+            return anyProven;
+        }
+
+        /// <summary>Giriş metodu, oturum tablosuna ANAHTAR olarak yazdığı değişkeni döndürüyor mu? (ör. _oturumlar[anahtar] = kullanici.Id; return anahtar;)
+        /// Gerçek günlük #6: _oturumAnahtarlari[email] = kullanici.Id; return kullanici.Id.ToString(); — döndürülen değer oturum anahtarı değildir.</summary>
+        private static bool ReturnsStoredSessionKey(string body, List<string> dicts)
+        {
+            foreach (Match r in Regex.Matches(body, @"\breturn\s+(\w+)\s*(\.ToString\(\))?\s*;", RegexOptions.None, SecurityPolicy.RegexTimeout))
+            {
+                string v = Regex.Escape(r.Groups[1].Value);
+                if (v == "null") continue;
+                if (dicts.Any(d => Regex.IsMatch(body, Regex.Escape(d) + @"\s*\[\s*" + v + @"(\.ToString\(\))?\s*\]\s*=(?!=)|" + Regex.Escape(d) + @"\s*\.\s*(Add|TryAdd)\s*\(\s*" + v + @"\b",
+                        RegexOptions.None, SecurityPolicy.RegexTimeout)))
+                    return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>Kodda giriş (login) metodu olan public bir metot var mı? (yetki denetimi geri bildirimi yalnızca o zaman anlamlıdır)</summary>
+        public static bool HasLoginMethod(string code)
+        {
+            try
+            {
+                var root = Parse(code);
+                return root != null && root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>()
+                    .Any(m => IsPublicInstance(m) && LoginName.IsMatch(m.Identifier.Text));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>Her public metodun tutar/miktar parametresi (sayısal) &lt;= 0 için reddediliyor mu? Tutar parametresi yoksa true.</summary>
+        public static bool AmountProof(string code)
+        {
+            Microsoft.CodeAnalysis.SyntaxNode? root;
+            try { root = Parse(code); } catch { return false; }
+            if (root == null) return false;
+            var numeric = new HashSet<string> { "decimal", "double", "float", "int", "long" };
+            foreach (var m in root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>().Where(IsPublicInstance))
+            {
+                string body = m.Body?.ToString() ?? m.ExpressionBody?.ToString() ?? string.Empty;
+                foreach (var p in m.ParameterList.Parameters)
+                {
+                    if (p.Type == null || !numeric.Contains(p.Type.ToString()) || !AmountParam.IsMatch(p.Identifier.Text)) continue;
+                    string ap = Regex.Escape(p.Identifier.Text);
+                    bool guarded = Regex.IsMatch(body, @"\b" + ap + @"\s*(<=|<)\s*0[mMdD]?\b|\b0[mMdD]?\s*(>=|>)\s*" + ap + @"\b", RegexOptions.None, SecurityPolicy.RegexTimeout);
+                    if (!guarded) return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Okunan ama hiç doldurulmayan bellek içi koleksiyon alanları (List/Dictionary/HashSet/Queue/Stack).
+        /// Gerçek günlük #5: KayitOl Hesap kaydı oluşturmuyordu; _hesapListesi hiç doldurulmadığı için BakiyeSorgula/ParaTransferEt hiçbir zaman çalışamazdı.
+        /// </summary>
+        public static List<(string Name, int Line)> NeverPopulatedCollections(Microsoft.CodeAnalysis.SyntaxNode root)
+        {
+            var list = new List<(string, int)>();
+            var kinds = new HashSet<string> { "List", "Dictionary", "HashSet", "Queue", "Stack", "SortedDictionary", "SortedList", "LinkedList" };
+            var writeMethods = new HashSet<string> { "Add", "AddRange", "Insert", "InsertRange", "TryAdd", "Enqueue", "Push", "AddFirst", "AddLast", "UnionWith" };
+            foreach (var cls in root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>())
+            {
+                foreach (var field in cls.Members.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.FieldDeclarationSyntax>())
+                {
+                    string typeName = field.Declaration.Type is Microsoft.CodeAnalysis.CSharp.Syntax.GenericNameSyntax g ? g.Identifier.Text : string.Empty;
+                    if (!kinds.Contains(typeName)) continue;
+                    foreach (var v in field.Declaration.Variables)
+                    {
+                        string name = v.Identifier.Text;
+                        // Bildirimde eleman içeren koleksiyon başlatıcısı = doldurulmuş
+                        if (v.Initializer?.Value.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.InitializerExpressionSyntax>()
+                                .Any(i => i.Expressions.Count > 0) == true) continue;
+                        bool write = false, read = false;
+                        foreach (var id in cls.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax>().Where(i => i.Identifier.Text == name))
+                        {
+                            Microsoft.CodeAnalysis.SyntaxNode node = id.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax ma0 && ma0.Name == id && ma0.Expression is Microsoft.CodeAnalysis.CSharp.Syntax.ThisExpressionSyntax
+                                ? ma0 : id;
+                            Microsoft.CodeAnalysis.SyntaxNode? parent = node.Parent;
+                            if (parent is Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax ma && ma.Expression == node && writeMethods.Contains(ma.Name.Identifier.Text))
+                                write = true;
+                            else if (parent is Microsoft.CodeAnalysis.CSharp.Syntax.ElementAccessExpressionSyntax ea && ea.Expression == node &&
+                                     ea.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax asg && asg.Left == ea)
+                                write = true;
+                            else if (parent is Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax asg2 && asg2.Left == node)
+                                write = true;   // alan yeniden atanıyor
+                            else if (parent is Microsoft.CodeAnalysis.CSharp.Syntax.ArgumentSyntax)
+                                write = true;   // başka bir metoda veriliyor: orada doldurulabilir (muhafazakâr)
+                            else
+                                read = true;
+                        }
+
+                        if (read && !write) list.Add((name, v.GetLocation().GetLineSpan().StartLinePosition.Line + 1));
+                    }
+                }
+            }
+
+            return list;
+        }
+    }
+
+    // ---------------------------
+    // IdentifierTypoRepair: yazım hatalı tanımlayıcıların deterministik düzeltmesi (IDE "Did you mean …?" hızlı düzeltmesine eşdeğer).
+    // Gerçek günlük #7 (23.12.2026): güvenlik açısından doğru kod, 'gonderenHesap' tanımlanıp 'gosenderHesap' / 'gondenHesap' diye kullanıldığı
+    // için iki denemede de derlenmedi; 9B model yazım hatasını düzeltirken yenisini yaptı.
+    // Kurallar (yalnızca güvenli durumlar):
+    // - Yalnızca CS0103 (ad bulunamadı) ve CS1061 (üye bulunamadı) hataları.
+    // - Aday yalnızca KAYNAK KODDA tanımlı ve o noktada kapsamda olan bir sembol (yerel, parametre, alan, özellik, metot, tip) veya
+    //   CS1061'de ifadenin tipinin kaynakta tanımlı üyesi. BCL adlarına asla çevrilmez.
+    // - Aynı ilk harf; düzenleme uzaklığı <= max(2, uzunluk/3); en iyi aday tek ve ikinci adaydan en az 3 uzak.
+    // - Değişiklik ancak derleme hata sayısı AZALIRSA kabul edilir. Mantık, akış veya güvenlik kodu değiştirilmez; yalnızca hatalı yazılmış ad
+    //   tanımlı adla değiştirilir. Her değişiklik konsola ve denetim raporuna yazılır.
+    // ---------------------------
+    public static class IdentifierTypoRepair
+    {
+        public sealed class Result
+        {
+            public string Output { get; set; } = string.Empty;
+            public List<string> Changes { get; } = new List<string>();
+        }
+
+        public static Result Repair(string developerOutput)
+        {
+            var r = new Result { Output = developerOutput ?? string.Empty };
+            try
+            {
+                FenceParseResult parsed = CodeFenceParser.Parse(r.Output);
+                string original = parsed.JoinKind("csharp");
+                if (string.IsNullOrWhiteSpace(original) || CountOccurrences(r.Output, original) != 1) return r;
+
+                string cs = original;
+                for (int round = 0; round < 3; round++)
+                {
+                    var compilation = BuildValidator.CreateInMemoryCompilation(cs, out var tree);
+                    var errors = compilation.GetDiagnostics().Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToList();
+                    var model = compilation.GetSemanticModel(tree);
+                    var root = tree.GetRoot();
+
+                    // hatalı ad -> (aday, konumlar)
+                    var plan = new Dictionary<string, (string Fix, List<Microsoft.CodeAnalysis.Text.TextSpan> Spans)>(StringComparer.Ordinal);
+                    var rejected = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var d in errors.Where(e => (e.Id == "CS0103" || e.Id == "CS1061") && e.Location.SourceTree == tree))
+                    {
+                        var token = root.FindToken(d.Location.SourceSpan.Start);
+                        if (!(token.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax id)) continue;
+                        string bad = id.Identifier.Text;
+                        if (rejected.Contains(bad)) continue;
+
+                        IEnumerable<string> candidates;
+                        if (d.Id == "CS0103")
+                        {
+                            candidates = model.LookupSymbols(id.SpanStart)
+                                .Where(sym => sym.Locations.Any(l => l.IsInSource && l.SourceTree == tree))
+                                .Select(sym => sym.Name);
+                        }
+                        else
+                        {
+                            if (!(id.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax ma) || ma.Name != id) continue;
+                            var type = Microsoft.CodeAnalysis.CSharp.CSharpExtensions.GetTypeInfo(model, ma.Expression).Type;
+                            if (type == null || !type.Locations.Any(l => l.IsInSource)) continue;
+                            candidates = type.GetMembers().Where(m => !m.IsImplicitlyDeclared && m.CanBeReferencedByName).Select(m => m.Name);
+                        }
+
+                        string? fix = BestMatch(bad, candidates.Distinct(StringComparer.Ordinal).Where(c => c != bad).ToList());
+                        if (fix == null) { rejected.Add(bad); plan.Remove(bad); continue; }
+                        if (plan.TryGetValue(bad, out var existing))
+                        {
+                            if (existing.Fix != fix) { rejected.Add(bad); plan.Remove(bad); continue; }
+                            existing.Spans.Add(id.Identifier.Span);
+                        }
+                        else
+                        {
+                            plan[bad] = (fix, new List<Microsoft.CodeAnalysis.Text.TextSpan> { id.Identifier.Span });
+                        }
+                    }
+
+                    if (plan.Count == 0) break;
+                    var edits = plan.SelectMany(kv => kv.Value.Spans.Select(sp => (Span: sp, Text: kv.Value.Fix))).Distinct().OrderByDescending(e => e.Span.Start).ToList();
+                    var sb = new StringBuilder(cs);
+                    foreach (var e in edits) sb.Remove(e.Span.Start, e.Span.Length).Insert(e.Span.Start, e.Text);
+                    string candidate = sb.ToString();
+
+                    int after = BuildValidator.CreateInMemoryCompilation(candidate, out _).GetDiagnostics()
+                        .Count(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+                    if (after >= errors.Count) break;   // iyileşme yoksa hiçbir şey değiştirilmez
+
+                    foreach (var kv in plan) r.Changes.Add($"'{kv.Key}' → '{kv.Value.Fix}' ({kv.Value.Spans.Count} yer)");
+                    cs = candidate;
+                }
+
+                if (r.Changes.Count > 0) r.Output = r.Output.Replace(original, cs);
+            }
+            catch
+            {
+                r.Changes.Clear();
+                r.Output = developerOutput ?? string.Empty;
+            }
+
+            return r;
+        }
+
+        internal static string? BestMatch(string bad, IReadOnlyList<string> candidates)
+        {
+            if (bad.Length < 3) return null;
+            var scored = candidates
+                .Where(c => c.Length >= 3 && char.ToLowerInvariant(c[0]) == char.ToLowerInvariant(bad[0]))
+                .Select(c => (Name: c, Dist: Distance(bad.ToLowerInvariant(), c.ToLowerInvariant())))
+                .OrderBy(x => x.Dist).ToList();
+            if (scored.Count == 0) return null;
+            int limit = Math.Max(2, Math.Min(bad.Length, scored[0].Name.Length) / 3);
+            if (scored[0].Dist > limit) return null;
+            if (scored.Count > 1 && scored[1].Dist < scored[0].Dist + 3) return null;
+            return scored[0].Name;
+        }
+
+        /// <summary>Damerau-Levenshtein (bitişik harf yer değiştirmesi 1 sayılır).</summary>
+        internal static int Distance(string a, string b)
+        {
+            var d = new int[a.Length + 1, b.Length + 1];
+            for (int i = 0; i <= a.Length; i++) d[i, 0] = i;
+            for (int j = 0; j <= b.Length; j++) d[0, j] = j;
+            for (int i = 1; i <= a.Length; i++)
+            {
+                for (int j = 1; j <= b.Length; j++)
+                {
+                    int cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                    d[i, j] = Math.Min(Math.Min(d[i - 1, j] + 1, d[i, j - 1] + 1), d[i - 1, j - 1] + cost);
+                    if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) d[i, j] = Math.Min(d[i, j], d[i - 2, j - 2] + 1);
+                }
+            }
+
+            return d[a.Length, b.Length];
+        }
+
+        private static int CountOccurrences(string text, string part)
+        {
+            int n = 0, i = 0;
+            while ((i = text.IndexOf(part, i, StringComparison.Ordinal)) >= 0) { n++; i += part.Length; }
+            return n;
+        }
+    }
+
+    // ---------------------------
+    // FenceRepair: kod çitlerinin (```) deterministik biçim onarımı. YALNIZCA çit sayısı tekse (kapanmamış çit) çalışır.
+    // Gerçek günlük #8 (23.12.2026): doğru kod, ```csharp bloğu kapatılmadan ```sql ile devam etti; ayrıştırıcı SQL'i blok dışında
+    // gördü, SAST KISMİ kaldı ve döngü erken bitti. Onarım: açık bir blok içindeyken DİLLİ yeni bir çit (```sql) görülürse önce
+    // kapatıcı ``` eklenir; metin sonunda hâlâ açık blok varsa sona ``` eklenir. Kodun kendisine dokunulmaz.
+    // ---------------------------
+    public static class FenceRepair
+    {
+        private static readonly Regex FenceLine = new Regex(@"^\s*```([A-Za-z#+]*)\s*$", RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
+
+        public static string Repair(string text, out bool changed)
+        {
+            changed = false;
+            if (string.IsNullOrEmpty(text) || !CodeFenceParser.Parse(text).HasUnclosedFence) return text ?? string.Empty;
+            string[] lines = text.Replace("\r", string.Empty).Split('\n');
+            var output = new List<string>(lines.Length + 2);
+            bool open = false;
+            bool inserted = false;
+            foreach (string line in lines)
+            {
+                Match m = FenceLine.Match(line);
+                if (m.Success)
+                {
+                    if (!open)
+                    {
+                        open = true;
+                    }
+                    else if (m.Groups[1].Value.Length > 0)
+                    {
+                        output.Add("```");   // açık blok kapatılmadan yeni dilli blok başladı
+                        inserted = true;
+                    }
+                    else
+                    {
+                        open = false;
+                    }
+                }
+
+                output.Add(line);
+            }
+
+            if (open)
+            {
+                output.Add("```");
+                inserted = true;
+            }
+
+            if (!inserted) return text;
+            string repaired = string.Join("\n", output);
+            if (CodeFenceParser.Parse(repaired).HasUnclosedFence) return text;   // onarım çitleri dengeleyemediyse hiçbir şey değişmez
+            changed = true;
+            return repaired;
+        }
+    }
+
+    // ---------------------------
+    // ThinkFilter: düşünme modundaki modellerin <think>…</think> bölümlerini yanıttan ayıklar.
+    // ---------------------------
+    public static class ThinkFilter
+    {
+        public static string Strip(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text ?? string.Empty;
+            string s = Regex.Replace(text, @"<think>.*?</think>", string.Empty, RegexOptions.Singleline | RegexOptions.IgnoreCase, SecurityPolicy.RegexTimeout);
+            int close = s.LastIndexOf("</think>", StringComparison.OrdinalIgnoreCase);
+            if (close >= 0) s = s.Substring(close + "</think>".Length);   // açılış etiketi şablonda kalmış olabilir
+            int open = s.IndexOf("<think>", StringComparison.OrdinalIgnoreCase);
+            if (open >= 0) s = s.Substring(0, open);                        // kapanmamış düşünme bölümü
+            return s.Trim();
+        }
+    }
+
+    // ---------------------------
     // ProjectMemory (Hafıza Sistemi)
     // ---------------------------
     public static class ProjectMemory
     {
         public static List<string> History { get; } = new List<string>();
+
+        // Modele giden bağlam yalnızca GEÇERLİ görevin kayıtlarından oluşur (History tam kalır).
+        // Gerçek günlük: aynı oturumdaki önceki başarısız görevin Security bulguları (RolKontrol/CWE-285) yeni görevin bağlamına giriyordu.
+        public static int TaskStartIndex { get; private set; }
+
+        public static void BeginTask()
+        {
+            TaskStartIndex = History.Count;
+        }
 
         public static void AddLog(string log)
         {
@@ -114,7 +968,7 @@ namespace ProjectForeman
 
         public static string GetContext()
         {
-            if (History.Count == 0)
+            if (History.Count == 0 || TaskStartIndex >= History.Count)
             {
                 return "Henüz kayıtlı bir proje geçmişi yok. Bu ilk görev.";
             }
@@ -124,7 +978,7 @@ namespace ProjectForeman
             // History tam kalır (denetim/test); yalnızca modele giden bağlam kısaltılır.
             var entries = new List<string>();
             int total = 0;
-            for (int i = History.Count - 1; i >= 0; i--)
+            for (int i = History.Count - 1; i >= Math.Min(TaskStartIndex, History.Count); i--)
             {
                 string e = AgentOutputFilter.StripCodeBlocks(History[i]).Trim();
                 if (e.Length > MaxEntryChars)
@@ -166,6 +1020,9 @@ namespace ProjectForeman
         };
 
         private const string ApiEndpoint = "http://localhost:1234/v1/chat/completions";
+
+        public const string SlowModelHint =
+            "İpucu: LM Studio'da modelin 'Enable Thinking' ayarı kapalı, Parallel 1, GPU Offload en yüksek ve Context Length en az 12288 olmalı.";
 
         // Bir ajan yanıtının hata mesajı olup olmadığını belirler (hata metni bir sonraki ajana aktarılmaz)
         public static bool IsErrorResponse(string? response)
@@ -215,7 +1072,7 @@ namespace ProjectForeman
                 }
                 catch (TaskCanceledException)
                 {
-                    return "Hata: İstek zaman aşımına uğradı. Yerel AI sunucusu yanıt vermedi.";
+                    return "Hata: İstek zaman aşımına uğradı. Yerel AI sunucusu yanıt vermedi. " + SlowModelHint;
                 }
 
                 string responseBody = await response.Content.ReadAsStringAsync() ?? string.Empty;
@@ -227,10 +1084,19 @@ namespace ProjectForeman
 
                 JObject parsed = JObject.Parse(responseBody);
                 string result = parsed["choices"]?[0]?["message"]?["content"]?.ToString() ?? string.Empty;
+                string reasoning = parsed["choices"]?[0]?["message"]?["reasoning_content"]?.ToString() ?? string.Empty;
+                bool hadThink = result.IndexOf("<think>", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                result.IndexOf("</think>", StringComparison.OrdinalIgnoreCase) >= 0;
+                result = ThinkFilter.Strip(result);
 
-                return string.IsNullOrWhiteSpace(result)
-                    ? "Hata: Sunucudan beklenen formatta yanıt alınamadı."
-                    : result.Trim();
+                if (string.IsNullOrWhiteSpace(result))
+                {
+                    return (hadThink || !string.IsNullOrWhiteSpace(reasoning))
+                        ? "Hata: Model yalnızca düşünme (thinking) metni üretti, asıl yanıt boş. " + SlowModelHint
+                        : "Hata: Sunucudan beklenen formatta yanıt alınamadı.";
+                }
+
+                return result.Trim();
             }
             catch (HttpRequestException ex)
             {
@@ -260,15 +1126,18 @@ namespace ProjectForeman
             "VARLIKLAR: <yalnızca görevin gerektirdiği ana veri varlıkları, tekil adlarla; en fazla 4, sayıyı doldurmak için varlık ekleme>\n" +
             "İŞLEMLER: <yalnızca görevde istenen temel işlemler; en fazla 4>\n" +
             "GÜVENLİK: <yalnızca görevin gerektirdiği güvenlik ihtiyaçları (ör. parola saklama, yetkisiz işlem, bakiye/stok tutarlılığı)>\n" +
-            "KAPSAM: Kullanıcı görevinde istenmeyen varlık veya özellik EKLEME (ör. görevde geçmiyorsa anahtar/özel anahtar saklama, " +
-            "bildirim, rol yönetimi, raporlama).\n" +
+            "KAPSAM KURALI: Kullanıcı görevinde açıkça geçmeyen hiçbir varlık, işlem veya ek özellik EKLEME. " +
+            "Yanıtına bu dört satırın dışında satır (ör. KAPSAM satırı) yazma.\n" +
             "KOD YAZMA: Kod, örnek kullanım veya ``` bloğu yazma; kodu Developer yazar.\n" +
             "TOKEN EKONOMİSİ KURALI: En fazla 100 kelime. Selam, giriş veya açıklama yazma.";
 
         public async Task<string> ExecuteTaskAsync(string taskDescription)
         {
             // Model kural dışı kod yazarsa kod sonraki ajana ve hafızaya taşınmaz
-            return AgentOutputFilter.StripCodeBlocks(await LocalAiClient.SendChatRequestAsync(SystemPrompt, taskDescription));
+            string raw = await LocalAiClient.SendChatRequestAsync(SystemPrompt, taskDescription);
+            if (LocalAiClient.IsErrorResponse(raw)) return raw;
+            // Yalnızca dört etiketli satır Planner'a gider; görevde istenmeyen özellik öğeleri çıkarılır
+            return ScopeGuard.FilterForeman(taskDescription, AgentOutputFilter.StripCodeBlocks(raw));
         }
     }
 
@@ -285,14 +1154,19 @@ namespace ProjectForeman
             "Parola gereken varlıkta düz parola alanı YAZMA; SifreHash string ve SifreSalt string alanlarını kullan.\n" +
             "GÖREVLER: Developer'ın uygulayacağı en fazla 6 numaralı teknik görev; her biri tek cümle.\n" +
             "KAPSAM: Yalnızca [KULLANICI GÖREVİ]'nde istenen varlık ve işlemleri planla. Foreman analizinde görevde istenmeyen bir varlık/özellik " +
-            "(ör. anahtar saklama) varsa onu plana ALMA.\n" +
+            "(ör. anahtar saklama) varsa onu plana ALMA. Yanıtına KAPSAM satırı yazma.\n" +
             "KOD YAZMA: Kod, örnek kullanım veya ``` bloğu yazma; kodu Developer yazar.\n" +
             "TOKEN EKONOMİSİ KURALI: En fazla 150 kelime. Selam, giriş veya açıklama yazma.";
 
         public async Task<string> ExecuteTaskAsync(string taskDescription)
         {
             // Model kural dışı kod yazarsa (ör. SqlConnection'lı örnek) kod Developer'ın girdisine ve hafızaya taşınmaz
-            return AgentOutputFilter.StripCodeBlocks(await LocalAiClient.SendChatRequestAsync(SystemPrompt, taskDescription));
+            string raw = await LocalAiClient.SendChatRequestAsync(SystemPrompt, taskDescription);
+            if (LocalAiClient.IsErrorResponse(raw)) return raw;
+            string plan = AgentOutputFilter.StripCodeBlocks(raw);
+            // Görevde istenmeyen özellik varlıkları/görevleri (ör. Rol) plandan deterministik olarak çıkarılır
+            string? userTask = ScopeGuard.ExtractUserTask(taskDescription);
+            return userTask == null ? plan : ScopeGuard.FilterPlan(userTask, plan);
         }
     }
 
@@ -318,9 +1192,20 @@ namespace ProjectForeman
             "TEK BLOK KURALI: Tüm C# kodu TEK bir ```csharp bloğunda olsun ve her sınıf bir kez tanımlansın. Program sınıfı, Main metodu " +
             "veya örnek kullanım yazma. Proje hafızasını veya önceki ajanların metnini yanıtına kopyalama.\n" +
             "TUTAR KURALI: Tutar/miktar/adet alan her metot, değer <= 0 ise istisna fırlatsın (negatif tutarla ters yönde para çekilemesin).\n" +
-            "OTURUM KURALI: Giriş gerektiren işlemler (para transferi, bakiye sorgulama vb.) işlemi yapan kullanıcıyı e-posta/ID parametresinden " +
-            "DEĞİL, GirisYap'ın başarılı girişte ürettiği oturum anahtarından (Guid; bellekte Dictionary<string,int>) bulsun. Alıcı e-posta/ID ile " +
-            "seçilebilir. Parola yalnızca kayıt ve giriş metotlarında kullanılır; başka metoda parametre olarak taşınmaz.\n" +
+            "OTURUM ŞABLONU (giriş gerektiren görevlerde AYNEN uygula; yalnızca sınıf/alan adlarını göreve uydur):\n" +
+            "private readonly Dictionary<string, int> _oturumlar = new();\n" +
+            "// GirisYap içinde, parola FixedTimeEquals ile doğrulandıktan sonra:\n" +
+            "string anahtar = Guid.NewGuid().ToString();\n_oturumlar[anahtar] = kullanici.Id;\nreturn anahtar;   // başarısız girişte: return null;\n" +
+            "// Oturum gerektiren HER metodun ilk parametresi string oturumAnahtari ve ilk satırı:\n" +
+            "if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId)) throw new UnauthorizedAccessException(\"Geçersiz oturum.\");\n" +
+            "OTURUM KURALI: İşlemi yapan kullanıcı HER ZAMAN oturumdan gelen kullaniciId'dir; e-posta, kullanıcı ID'si veya kaynak hesap " +
+            "parametresinden alınmaz. Oturum tablosunun anahtarı e-posta veya kullanıcı ID'si OLAMAZ; GirisYap kullanıcı ID'sini değil oturum anahtarını döndürür. " +
+            "Alıcı (hedef) e-posta/ID ile seçilebilir. Parola yalnızca kayıt ve giriş metotlarında kullanılır.\n" +
+            "VERİ BÜTÜNLÜĞÜ (yalnızca görevde bakiye/hesap/transfer varsa): Kayıt metodu yeni kullanıcı için bakiyesi 0 olan hesap/bakiye kaydını da ekler. " +
+            "Transferde hedef kullanıcı/hesap yoksa istisna fırlat (hedef için yeni kayıt oluşturma); kendine transferi reddet. Görevde olmayan varlığı bu kural için ekleme.\n" +
+            "AD KURALI: Değişken adlarını kısa ve ASCII yaz (ör. gonderen, alici, hesap); tanımladığın adı her kullanımda harfi harfine aynı yaz.\n" +
+            "YARIM KOD YASAĞI: İçi boş, yalnızca yorum içeren veya hiçbir şeyi engellemeyen/değiştirmeyen metot yazma. Görevde ve planda " +
+            "olmayan özellik için sınıf, metot, alan veya tablo ekleme. Kod içine uzun açıklama yorumları yazma.\n" +
             "2) Çağırdığın her metot ve sınıf bu kodda tanımlı olsun. Constructor çağrıları, tanımladığın parametrelerle " +
             "birebir uyumlu olsun. Gerekli using satırlarını ekle.\n" +
             "3) Sözleşmedeki her varlık için bir sınıf yaz: public int Id { get; set; } ve diğer alanlar { get; set; } özelliği olarak.\n" +
@@ -504,6 +1389,7 @@ namespace ProjectForeman
             "Raporda [SAST ONAYI] varsa ve maddelerin hepsi yalnızca olumlu değerlendirme (açık anlatmayan, 'doğru/güvenli/iyi bir uygulama' diyen " +
             "maddeler; başında [CWE-XXX] olsa bile) veya bu kodda bulunmayan altyapıya ait öneriler (çalıştırılmayan SQL için injection, HTTPS, " +
             "rate limiting, veritabanı transaction'ı, harici loglama) ise \"KARAR: PASS\" yaz. Hiç bulgu yoksa \"KARAR: PASS\" yaz. " +
+            "[DETERMİNİSTİK DOĞRULAMA] satırı bir açık değildir; raporda bundan başka yalnızca [SAST ONAYI] varsa \"KARAR: PASS\" yaz. " +
             "Başka hiçbir metin, açıklama veya noktalama ekleme.";
 
         // Denetim izi için modelin ham çıktısı (karar yalnızca normalize edilmiş sonuçtan alınır)
@@ -2509,6 +3395,8 @@ namespace ProjectForeman
             return language == CodeLanguage.Sql;
         }
 
+        public const string UnclosedFenceWarning = "Kapanmamış kod çiti (```) tespit edildi; çıktı kesilmiş veya bozuk olabilir.";
+
         private static List<CodeBlock> ExtractBlocks(string source, ScanResult result)
         {
             var blocks = new List<CodeBlock>();
@@ -2516,7 +3404,7 @@ namespace ProjectForeman
 
             if (parsed.HasUnclosedFence)
             {
-                result.Warnings.Add("Kapanmamış kod çiti (```) tespit edildi; çıktı kesilmiş veya bozuk olabilir.");
+                result.Warnings.Add(UnclosedFenceWarning);
             }
 
             int csCount = 0;
@@ -3181,6 +4069,21 @@ namespace ProjectForeman
             return new BuildValidator().Run(developerOutput);
         }
 
+        /// <summary>BuildValidator ile AYNI seçeneklerle (C# 12, BCL, global using'ler, nullable) bellek içi derleme kurar.
+        /// IdentifierTypoRepair tarafından kullanılır; disk veya geçici proje kullanmaz.</summary>
+        internal static Microsoft.CodeAnalysis.CSharp.CSharpCompilation CreateInMemoryCompilation(string cs, out Microsoft.CodeAnalysis.SyntaxTree codeTree)
+        {
+            var parseOptions = new Microsoft.CodeAnalysis.CSharp.CSharpParseOptions(Microsoft.CodeAnalysis.CSharp.LanguageVersion.CSharp12);
+            codeTree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(cs, parseOptions, CsFileName, Encoding.UTF8);
+            Microsoft.CodeAnalysis.SyntaxTree usingsTree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(
+                string.Join("\n", ImplicitUsings.Select(u => $"global using global::{u};")) + "\n", parseOptions, "GlobalUsings.g.cs", Encoding.UTF8);
+            bool topLevel = codeTree.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.GlobalStatementSyntax>().Any();
+            var options = new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(
+                topLevel ? Microsoft.CodeAnalysis.OutputKind.ConsoleApplication : Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary,
+                nullableContextOptions: Microsoft.CodeAnalysis.NullableContextOptions.Enable);
+            return Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("ForemanGenerated", new[] { codeTree, usingsTree }, BclReferences.Value, options);
+        }
+
         public BuildValidationResult Run(string developerOutput)
         {
             var result = new BuildValidationResult();
@@ -3268,6 +4171,19 @@ namespace ProjectForeman
                     if (!string.IsNullOrWhiteSpace(sql))
                     {
                         SchemaConsistencyChecker.Check(codeTree, sql, result);
+                    }
+
+                    // 4) Okunan ama hiç doldurulmayan koleksiyon (ör. hesap hiç oluşturulmuyor): derlenen kod işlevsel olarak kullanılamaz
+                    if (!result.Diagnostics.Any(d => d.IsError && d.Category == BuildDiagnosticCategory.Compilation))
+                    {
+                        foreach (var (name, line) in CodeProofs.NeverPopulatedCollections(codeTree.GetRoot()))
+                        {
+                            result.Diagnostics.Add(new BuildDiagnostic
+                            {
+                                Category = BuildDiagnosticCategory.Consistency, IsError = true, File = CsFileName, Line = line, Column = 1, Code = "BV301",
+                                Message = $"'{name}' koleksiyonu okunuyor ama hiçbir yerde doldurulmuyor (Add veya indeksleyici ataması yok); ilgili kaydı oluşturan metotta doldurulmalı."
+                            });
+                        }
                     }
                 }
 
@@ -3750,6 +4666,10 @@ namespace ProjectForeman
 
         // Security raporu normalizasyonu (denetim izi için)
         public string SecurityNormalizationNote { get; set; } = string.Empty;
+        public string SecurityFilterNote { get; set; } = string.Empty;
+        public string SecurityReportOriginal { get; set; } = string.Empty;
+        public string TypoRepairNote { get; set; } = string.Empty;
+        public string FenceRepairNote { get; set; } = string.Empty;
     }
 
     public class PipelineResult
@@ -3858,13 +4778,36 @@ namespace ProjectForeman
                 }
 
                 record.RawDeveloperOutput = dev.Output;
-                string code = AgentOutputFilter.SelectEvaluatedBlocks(dev.Output, out int droppedBlocks);
+                string devText = dev.Output;
+                bool fenceRepaired = false;
+                if (buildValidator != null) devText = FenceRepair.Repair(devText, out fenceRepaired);
+                string code = AgentOutputFilter.SelectEvaluatedBlocks(devText, out int droppedBlocks);
                 record.DeveloperOutput = code;
                 record.DroppedCodeBlocks = droppedBlocks;
 
                 Console.WriteLine("--- Yazılımcı (Developer) Kod Çıktısı ---");
                 Console.WriteLine(dev.Output);
                 Console.WriteLine("--------------------------------------------\n");
+
+                if (fenceRepaired)
+                {
+                    record.FenceRepairNote = "Otomatik çit onarımı: kapatılmamış ``` kod bloğu kapatıldı (kod içeriği değişmedi).";
+                    Console.WriteLine("[Otomatik çit onarımı] Kapatılmamış ``` kod bloğu kapatıldı; kod içeriği değişmedi.\n");
+                }
+
+                // 1b) Yazım hatalı tanımlayıcıların deterministik düzeltmesi (yalnızca derleme doğrulaması açıkken)
+                if (buildValidator != null)
+                {
+                    IdentifierTypoRepair.Result repair = IdentifierTypoRepair.Repair(code);
+                    if (repair.Changes.Count > 0)
+                    {
+                        code = repair.Output;
+                        record.DeveloperOutput = code;
+                        record.TypoRepairNote = "Otomatik ad düzeltmesi (derleyici önerisi): " + string.Join("; ", repair.Changes);
+                        Console.WriteLine($"[Otomatik ad düzeltmesi] {string.Join("; ", repair.Changes)} — yalnızca tanımsız adlar kodda tanımlı en yakın adla değiştirildi; " +
+                                          "SAST, derleme, Security ve Reviewer düzeltilmiş kod üzerinde çalışır.\n");
+                    }
+                }
                 if (droppedBlocks > 0)
                 {
                     Console.WriteLine($"[Değerlendirme] Yanıtta birden fazla kod bloğu var; yalnızca ilk ```csharp ve ilk ```sql bloğu " +
@@ -4016,15 +4959,29 @@ namespace ProjectForeman
                     break;
                 }
 
-                string securityReport = norm.Text;
+                // Koda göre dayanağı olmayan/prototip dışı [CWE] satırları [ÖNERİ]'ye çevrilir (deterministik; SAST ve kapı kuralları değişmez)
+                SecurityFindingFilter.Result filtered = SecurityFindingFilter.Apply(norm.Text, code, scanResult, ScopeGuard.ExtractUserTask(plannerTasks));
+                string securityReport = filtered.Text;
                 record.SecurityReport = securityReport;
                 record.SecurityNormalizationNote = norm.Modified ? norm.Describe() : string.Empty;
+                record.SecurityReportOriginal = norm.Text;
+                if (filtered.Changes.Count > 0)
+                {
+                    record.SecurityFilterNote = "Bulgu süzgeci: " + string.Join("; ", filtered.Changes);
+                }
 
                 Console.WriteLine("--- Siber Güvenlik (Security) Analiz Raporu ---");
-                Console.WriteLine(securityReport);
+                Console.WriteLine(norm.Text);
                 if (norm.Modified)
                 {
                     Console.WriteLine($"[Normalizasyon] {norm.Describe()}");
+                }
+
+                if (filtered.Changes.Count > 0 || securityReport != norm.Text)
+                {
+                    Console.WriteLine($"[Bulgu süzgeci] {(filtered.Changes.Count > 0 ? string.Join("; ", filtered.Changes) : "değişiklik yok")}");
+                    Console.WriteLine("[Reviewer'a giden doğrulanmış rapor]");
+                    Console.WriteLine(securityReport);
                 }
 
                 Console.WriteLine("--------------------------------------------------\n");
@@ -4142,7 +5099,7 @@ namespace ProjectForeman
             return scanResult.State == ScanState.Partial &&
                    scanResult.Errors.Count == 0 &&
                    scanResult.Warnings.Count > 0 &&
-                   scanResult.Warnings.All(w => w == MissingCSharpWarning || w == MissingSqlWarning);
+                   scanResult.Warnings.All(w => w == MissingCSharpWarning || w == MissingSqlWarning || w == StaticVulnerabilityScanner.UnclosedFenceWarning);
         }
 
         // Eksik blok için düzeltme girdisi: uyarı + mevcut düzeltme metni (SAST engelleyici bulgular, parola yönergesi) + özgün görev/plan
@@ -4177,6 +5134,12 @@ namespace ProjectForeman
         internal const string SingleBlockHint =
             "[İPUCU] Kodun birden fazla kopyası birleşti (yinelenen sınıf/üye veya dosya ortasında using). Tüm C# kodunu TEK ```csharp " +
             "bloğunda yaz; using satırları en üstte, her sınıf bir kez. Program sınıfı, Main veya örnek kullanım yazma; hafızayı kopyalama.";
+        internal const string NeverPopulatedHint =
+            "[İPUCU] BV301: Okunan ama hiç doldurulmayan koleksiyonu, kaydın oluştuğu metotta Add ile doldur (ör. kayıt metodunda yeni kullanıcı için " +
+            "bakiyesi 0 olan hesap/bakiye kaydını ekle). Bu satırı silme; eksik Add çağrısını ekle.";
+        internal const string SessionNeverStoredHint =
+            "[İPUCU] BV301 (oturum): Oturum tablosu hiç doldurulmuyor, bu yüzden hiçbir oturum geçerli olamaz. GirisYap içinde parola doğrulandıktan sonra " +
+            "string anahtar = Guid.NewGuid().ToString(); _oturumlar[anahtar] = kullanici.Id; return anahtar; yaz. Açıklama yorumu yazma.";
         internal const string Pbkdf2ApiHint =
             "[İPUCU] Rfc2898DeriveBytes.Create/ComputeHash yoktur. Parola için: byte[] salt = RandomNumberGenerator.GetBytes(16); " +
             "byte[] hash = Rfc2898DeriveBytes.Pbkdf2(sifre, salt, 100000, HashAlgorithmName.SHA256, 32);";
@@ -4200,6 +5163,18 @@ namespace ProjectForeman
             "Önceki kodu DEĞİŞTİRMEDEN geri gönderme; aynı kod yeniden reddedilir. Kullanıcı görevinde istenmeyen bir özellik " +
             "(ör. AnahtarCifti/anahtar saklama) hataya yol açıyorsa onu düzeltmek yerine sınıfı, metotları ve SQL tablosuyla birlikte KALDIR.";
         public const int MaxErrorLines = 8;
+
+        internal const string AuthCheckPrefix = "[DETERMİNİSTİK YETKİ DENETİMİ] Kod denetimi oturum güvenliğini kanıtlayamadı: ";
+        internal const string AuthCheckAction =
+            "Düzeltme (ZORUNLU): oturum tablosu Dictionary<string, int> olsun ve anahtarı Guid olsun. GirisYap parola doğrulandıktan sonra " +
+            "string anahtar = Guid.NewGuid().ToString(); _oturumlar[anahtar] = kullanici.Id; return anahtar; yapsın (e-posta veya ID'yi anahtar yapma, ID döndürme). " +
+            "Kayıt ve giriş dışındaki her public metot ilk parametre olarak string oturumAnahtari alsın ve ilk satırı " +
+            "if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId)) throw new UnauthorizedAccessException(\"Geçersiz oturum.\"); olsun; " +
+            "işlemi yapan kullanıcı olarak yalnızca kullaniciId kullanılsın.";
+        internal const string UnrequestedScopePrefix = "[KAPSAM DIŞI KOD] Kullanıcı görevi bunları istemiyor ama kodunda var: ";
+        internal const string UnrequestedScopeAction =
+            "Bunları, ilgili alanları (ör. RolId) ve SQL tablolarını TAMAMEN SİL; yerine başka bir sınıf veya metot ekleme. " +
+            "Bu silme, [DAR DÜZELTME]'nin 'yapıyı koru' kuralının istisnasıdır.";
 
         /// <summary>
         /// Derleme hatalarının işaret ettiği kaynak satırlarını (BuildValidator'ın derlediği Generated_Library.cs ile aynı satır numaralarıyla) verir.
@@ -4276,6 +5251,25 @@ namespace ProjectForeman
                 sb.Append("\n\n").Append(NarrowFixAfterBuild);
             }
 
+            // Deterministik yetki denetimi: kodda giriş metodu varken oturum kanıtı kurulamıyorsa somut neden + şablon gider.
+            // Gerçek günlük #6: Security bulgusu belirsizdi ("e-posta ile eşleşir"); model 2. denemede tek bir sözcük değiştirdi.
+            string csCode = CodeFenceParser.Parse(record.DeveloperOutput).JoinKind("csharp");
+            if (record.BuildValidation != null && record.BuildValidation.Status == BuildValidationStatus.Passed &&
+                CodeProofs.HasLoginMethod(csCode) && !CodeProofs.AuthProof(csCode, out string authDetail))
+            {
+                sb.Append("\n\n").Append(AuthCheckPrefix).Append(authDetail).Append(". ").Append(AuthCheckAction);
+            }
+
+            string? userTask = ScopeGuard.ExtractUserTask(originalTaskInput);
+            if (userTask != null)
+            {
+                List<string> extra = ScopeGuard.UnrequestedIdentifiers(userTask, CodeFenceParser.Parse(record.DeveloperOutput).JoinKind("csharp"));
+                if (extra.Count > 0)
+                {
+                    sb.Append("\n\n").Append(UnrequestedScopePrefix).Append(string.Join(", ", extra)).Append(". ").Append(UnrequestedScopeAction);
+                }
+            }
+
             if (record.DroppedCodeBlocks > 0)
             {
                 sb.Append("\n\n[İPUCU] Yanıtında birden fazla kod bloğu vardı; yalnızca ilk ```csharp ve ilk ```sql bloğu değerlendirildi. ")
@@ -4317,6 +5311,8 @@ namespace ProjectForeman
             if (otherUnknownType) hints.Add(UnknownTypeHint);
             if (duplicated) hints.Add(SingleBlockHint);
             if (pbkdf2Api) hints.Add(Pbkdf2ApiHint);
+            if (errors.Any(d => d.Code == "BV301" && !Regex.IsMatch(d.Message, @"(?i)oturum|session|token", RegexOptions.None, SecurityPolicy.RegexTimeout))) hints.Add(NeverPopulatedHint);
+            if (errors.Any(d => d.Code == "BV301" && Regex.IsMatch(d.Message, @"(?i)oturum|session|token", RegexOptions.None, SecurityPolicy.RegexTimeout))) hints.Add(SessionNeverStoredHint);
             return hints;
         }
 
@@ -4613,6 +5609,8 @@ namespace ProjectForeman
                 }
                 else if (a.Scan != null)
                 {
+                    if (!string.IsNullOrWhiteSpace(a.FenceRepairNote)) sb.AppendLine($"- {AuditRedactor.Redact(a.FenceRepairNote)}");
+                    if (!string.IsNullOrWhiteSpace(a.TypoRepairNote)) sb.AppendLine($"- {AuditRedactor.Redact(a.TypoRepairNote)}");
                     sb.AppendLine($"- SAST tarama durumu: **{a.Scan.StateLabel}**");
                     foreach (string e in a.Scan.Errors) sb.AppendLine($"  - HATA: {AuditRedactor.Redact(e)}");
                     foreach (string w in a.Scan.Warnings) sb.AppendLine($"  - UYARI: {AuditRedactor.Redact(w)}");
@@ -4629,6 +5627,11 @@ namespace ProjectForeman
                 if (!string.IsNullOrWhiteSpace(a.SecurityNormalizationNote))
                 {
                     sb.AppendLine($"- Security raporu normalizasyonu: {AuditRedactor.Redact(a.SecurityNormalizationNote)}");
+                }
+
+                if (!string.IsNullOrWhiteSpace(a.SecurityFilterNote))
+                {
+                    sb.AppendLine($"- {AuditRedactor.Redact(a.SecurityFilterNote)}");
                 }
 
                 if (a.SecurityAgentRan && !string.IsNullOrWhiteSpace(a.SecurityReport))
@@ -4810,6 +5813,7 @@ namespace ProjectForeman
                 }
 
                 string userTask = userInput.Trim();
+                ProjectMemory.BeginTask(); // modele giden hafıza bağlamı yalnızca bu görevin kayıtlarından oluşur
                 Console.WriteLine($"\nKullanıcı görevi Foreman'a gönderiliyor: \"{userTask}\"\n");
 
                 // 1. Adım: Foreman genel analizi yapar (hata olursa 1 retry, yine hata ise görev sonlandırılır)
@@ -4855,7 +5859,7 @@ namespace ProjectForeman
                 // Build & Consistency Validator gerçek akışta AÇIKÇA etkinleştirilir (testlerde varsayılan: kapalı)
                 // Developer, kullanıcının özgün görevini ve Planner'ın planını (veri sözleşmesi + görevler) birlikte alır
                 string developerTaskInput = $"[KULLANICI GÖREVİ]\n{userTask}\n\n[PLAN]\n{plannerTasks}";
-                PipelineResult pipeline = await QualityPipeline.RunQualityLoopAsync(developer, security, reviewer, developerTaskInput, 2,
+                PipelineResult pipeline = await QualityPipeline.RunQualityLoopAsync(developer, security, reviewer, developerTaskInput, 3,
                     buildValidator: BuildValidator.Validate);
 
                 Console.WriteLine("=== Kalite Kontrol Döngüsü Tamamlandı ===");

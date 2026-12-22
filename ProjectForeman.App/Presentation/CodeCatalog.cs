@@ -21,7 +21,8 @@ namespace ProjectForeman.App.Presentation
             ["BV104"] = "CREATE TABLE var ama desteklenmeyen veya çözümlenemeyen biçimde.",
             ["BV105"] = "Id (veya <Sınıf>Id) özellikli C# varlığı için SQL tablosu yok.",
             ["BV201"] = "SQL sütununun C# modelinde karşılığı yok (yalnızca uyarı).",
-            ["BV202"] = "SQL tablosu için adı eşleşen C# varlık sınıfı yok."
+            ["BV202"] = "SQL tablosu için adı eşleşen C# varlık sınıfı yok.",
+            ["BV301"] = "Okunan bir koleksiyon hiçbir yerde doldurulmuyor (ör. kayıt sırasında hesap oluşturulmuyor); kod işlevsel olarak çalışamaz."
         };
 
         public static readonly IReadOnlyDictionary<string, string> GateTags = new Dictionary<string, string>

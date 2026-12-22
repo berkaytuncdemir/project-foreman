@@ -1,0 +1,3 @@
+P yetki geri bildirimi yok: YAKALANDI -> ['SF-13']
+Q döndürülen anahtar denetimi yok: YAKALANDI -> ['SF-14']
+R Base64 hash/salt istisnası yok: YAKALANDI -> ['SF-13']
