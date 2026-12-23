@@ -1,5 +1,50 @@
 # Project Foreman WinForms: teslim raporu (Aşama 1–6 + Windows düzeltmesi 1)
 
+## 0r. Kütüphane görevi #11: süzülmüş plana rağmen sahte giriş (çekirdek dee909f7)
+
+**Kanıt:** `foreman_20261223_015714.log`. Foreman ve Planner bu kez giriş içermiyordu. Developer yine de Developer prompt'undaki oturum şablonunu görüp sahte bir `GirisYap` yazdı: parola hiç doğrulanmıyor, e-posta öneki adla eşleşen her üyeye oturum açılıyor ve hash `Soyad` alanına ekleniyor.
+- Security'nin IDOR satırı Reviewer'a gitti ve Reviewer FAIL verdi. Bu karar doğruydu: kod gerçek bir kimlik doğrulama açığı içeriyordu.
+- 3. denemede düzelmemesinin nedeni çelişen geri bildirimdi: `[KAPSAM DIŞI KOD]` "sil" derken `[DETERMİNİSTİK YETKİ DENETİMİ]` "girişi düzelt" diyordu.
+
+**Düzeltmeler (çekirdek):**
+- Görev giriş istemiyorsa Developer girdisine 1. denemeden itibaren `[KAPSAM] Kullanıcı görevi giriş/kullanıcı hesabı İSTEMİYOR …` talimatı eklenir. Bu talimat yeniden denemelerdeki "özgün görev ve plan" bölümünde de bulunur. Cüzdan gibi giriş isteyen görevlerde eklenmez.
+- Girişsiz görevde "girişi düzelt" geri bildirimi verilmez; yerine somut silme listesi gider (GirisYap, `_oturumlar`, `oturumAnahtari` parametreleri, TryGetValue satırları).
+- Süzgeçte koddaki `Bakiye` alanı artık kimlik doğrulama kapsamı sayılmaz. Model kütüphane üyesine gereksiz bir bakiye eklemişti.
+
+**Testler:**
+- SF-28 (209 → 210). #11 çıktıları AYNEN eklendi; `LibraryRun11FixHandWritten` ELLE düzeltilmiştir.
+- SR-1 beklentisi talimata göre güncellendi.
+- Mutasyon AJ/AK/AL yakalandı.
+
+**Sürüm:** `dee909f7…` → `d0089917…`; çekirdek 210/210, uygulama 104/104.
+
+## 0q. İkinci görev türü: kütüphane (çekirdek 3f3112cc ile gerçek çalıştırma #10)
+
+**Kanıt:** `foreman_20261223_014100.log`. Görev ("kitap ekleme, listeleme, üyeye ödünç verme, iade alma") giriş istemiyordu.
+- Foreman `Kullanıcı` varlığını ve "Yetkisiz ödünç alma engelleme" güvenlik maddesini kendiliğinden ekledi.
+- Developer giriş/oturum kodu yazdı, ama ne kullanıcı ne de üye ekleyen bir metot yazdı. GirisYap ayrıca her girişte yeni rastgele tuz ürettiği için hiçbir parolayı doğrulayamazdı.
+- Üç deneme de BV301 (`_uyeler`, `_kullanicilar` hiç doldurulmuyor) ile bitti. BV301 doğruydu: üye eklenemeyen bir kütüphanede ödünç verme hiç çalışamaz.
+- Model düzeltemedi, çünkü kurallar çelişiyordu: BV301 ipucu "doldur" diyor, YARIM KOD YASAĞI ise "planda olmayan metot ekleme" diyordu.
+
+**Düzeltmeler (çekirdek):**
+- **ScopeGuard'a "Kullanıcı girişi" grubu eklendi** (kullanıcı/giriş/login/oturum/şifre/parola/yetki…). Görevde bu kavramlar yoksa:
+  - Foreman'ın VARLIKLAR/İŞLEMLER/GÜVENLİK maddelerinden süzülür.
+  - Planner'ın varlık ve alanlarından çıkarılır.
+  - Kodda kalırsa `[KAPSAM DIŞI KOD]` olarak bildirilir.
+  - Cüzdan görevinde (kullanıcı/giriş geçiyor) hiçbir şey değişmez.
+- **Görev maddeleri:** istenen bir işlemi de anlatan madde ("KitapÖdünçVer: Yetkili Kullanıcı tarafından …") artık silinmez. Kullanıcı görevindeki bir sözcüğü paylaşıyorsa kalır; NOT satırı yeterlidir.
+- **Çelişki giderildi:**
+  - Developer prompt'una LİSTE KURALI eklendi: okunan her listenin ekleme metodu olsun ve bu metot kapsam dışı sayılmaz.
+  - BV301 ipucu iki yolu açıkça söyler: ekleme metodu yaz ya da kapsam dışıysa sil.
+- **Security süzgeci:** "üye" ve "kayıt" sözcükleri artık kimlik doğrulama kapsamı sayılmaz (üye kaydı ≠ giriş). Girişsiz görevlerde yetki iddiası kapsam dışı düşer.
+
+**Testler:**
+- SF-26, SF-27 (207 → 209). #10 çıktıları AYNEN eklendi; `LibraryRun10FixHandWritten` ELLE düzeltilmiştir.
+- SF-2 görev metinleri kullanıcı/giriş içerecek şekilde güncellendi.
+- Mutasyon AG/AH/AI yakalandı.
+
+**Sürüm:** `3f3112cc…` → `dee909f7…`; çekirdek 209/209, uygulama 104/104.
+
 ## 0p. İlk gerçek PASS ve gönderici parametresi kanıtı (çekirdek 7f9a5313 ile cüzdan görevi #9)
 
 **Kanıt (kullanıcı ekran görüntüleri, 23.12.2026 01:07):** Çekirdek 7f9a5313 ile cüzdan görevi 1. denemede PASS aldı (Derleme 0 hata, SAST temiz, Security çalıştı, Reviewer PASS). `Generated_Library.cs` ve `Generated_Database.sql` yazıldı. Otomatik üretilen arayüz (GeneratedApp.exe; 4 sınıf, 4 işlem) açıldı.

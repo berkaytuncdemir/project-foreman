@@ -4498,5 +4498,676 @@ public class DijitalCuzdanSistemi
     }
 }
 """;
+    
+        // ---- Gerçek çalıştırma #10: kütüphane görevi (çekirdek 3f3112cc; foreman_20261223_014100.log, AYNEN) ----
+        // Görevde giriş yok; Foreman 'Kullanıcı' + 'Yetkisiz ödünç alma' ekledi, Developer _kullanicilar/_uyeler'i hiç doldurmadı → 3 × BV301.
+        internal const string Run10Task = """
+Bir kütüphane için kitap ekleme, kitapları listeleme, üyeye kitap ödünç verme ve iade alma işlemlerini yapan basit bir kütüphane sistemi için C# sınıfı ve SQL CREATE TABLE şeması oluştur.
+""";
+        internal const string Run10Foreman = """
+ALAN: Kütüphane
+VARLIKLAR: Kitap, Üye, ÖdünçKaydı, Kullanıcı
+İŞLEMLER: KitapEkle, KitapListele, KitapÖdünçVer, KitapİadeAl
+GÜVENLİK: Yetkisiz ödünç alma engelleme, kitap stok tutarlılığı
+""";
+        internal const string Run10Planner = """
+VERİ SÖZLEŞMESİ: Kitap: Id int, Baslik string, Yazar string, YayinYili int, StokAdedi int; Üye: Id int, AdSoyad string, TcKimlikNo string, KayitTarihi DateTime; Kullanici: Id int, KullaniciAdi string, SifreHash string, SifreSalt string; ÖdünçKaydı: Id int, KitapId int, ÜyeId int, ÖdunucAlindiTarihi DateTime, IadeEdildi bool
+GÖREVLER: 1. KitapEkle: Yeni kitap bilgilerini alarak StokAdedi > 0 kontrolüyle veritabanına kaydet. 2. KitapListele: Tüm kitapları veya belirli filtrelerle (Yazar/Başlık) stok durumuyla listele. 3. KitapÖdünçVer: Yetkili Kullanıcı tarafından istenen kitabın Üye'ye ödünç verilmesini ve StokAdedi azaltılmasını sağla. 4. KitapİadeAl: Ödünç kaydı için İadeEdildi durumunu true yapıp stok sayısını artırarak işlemi tamamla.
+KAPSAM: Kitap, Üye, Kullanıcı ve ÖdünçKaydı varlıkları ile tanımlanan işlemler planlanmıştır; anahtar saklama veya ödeme sistemi gibi ek özellikler dahil edilmemiştir.
+""";
+        internal const string Run10Attempt3Developer = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kitap
+{
+    public int Id { get; set; }
+    public string Baslik { get; set; }
+    public string Yazar { get; set; }
+    public int YayinYili { get; set; }
+    public int StokAdedi { get; set; }
+}
+
+public class Uye
+{
+    public int Id { get; set; }
+    public string AdSoyad { get; set; }
+    public string TcKimlikNo { get; set; }
+    public DateTime KayitTarihi { get; set; }
+}
+
+public class Kullanici
+{
+    public int Id { get; set; }
+    public string KullaniciAdi { get; set; }
+    public string SifreHash { get; set; }
+    public string SifreSalt { get; set; }
+}
+
+public class OduuncKaydi
+{
+    public int Id { get; set; }
+    public int KitapId { get; set; }
+    public int UyeId { get; set; }
+    public DateTime OdunucAlindiTarihi { get; set; }
+    public bool IadeEdildi { get; set; }
+}
+
+public class KütüphaneSistemi
+{
+    private readonly List<Kitap> _kitaplar = new();
+    private readonly List<Uye> _uyeler = new();
+    private readonly List<Kullanici> _kullanicilar = new();
+    private readonly List<OduuncKaydi> _odunucKaydlari = new();
+    private readonly Dictionary<string, int> _oturumlar = new();
+
+    public void KitapEkle(string baslik, string yazar, int yayinYili, int stokAdedi)
+    {
+        if (stokAdedi <= 0) throw new ArgumentException("Stok adedi 0'dan büyük olmalıdır.");
+        
+        var kitap = new Kitap
+        {
+            Id = _kitaplar.Count + 1,
+            Baslik = baslik,
+            Yazar = yazar,
+            YayinYili = yayinYili,
+            StokAdedi = stokAdedi
+        };
+        _kitaplar.Add(kitap);
+    }
+
+    public List<Kitap> KitapListele(string? yazarFiltresi = null, string? baslikFiltresi = null)
+    {
+        var liste = _kitaplar.ToList();
+        if (!string.IsNullOrEmpty(yazarFiltresi))
+            liste = liste.Where(k => k.Yazar.Contains(yazarFiltresi)).ToList();
+        if (!string.IsNullOrEmpty(baslikFiltresi))
+            liste = liste.Where(k => k.Baslik.Contains(baslikFiltresi)).ToList();
+        return liste;
+    }
+
+    public string GirisYap(string kullaniciAdi, string sifre)
+    {
+        var kullanici = _kullanicilar.FirstOrDefault(u => u.KullaniciAdi == kullaniciAdi);
+        if (kullanici == null) throw new Exception("Kullanıcı bulunamadı.");
+
+        byte[] saltBytes = Convert.FromBase64String(kullanici.SifreSalt);
+        byte[] hashBytes = Convert.FromBase64String(kullanici.SifreHash);
+        
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(sifre, salt, 100000, HashAlgorithmName.SHA256, 32);
+
+        if (!CryptographicOperations.FixedTimeEquals(hash, hashBytes)) throw new Exception("Hatalı şifre.");
+
+        string anahtar = Guid.NewGuid().ToString();
+        _oturumlar[anahtar] = kullanici.Id;
+        return anahtar;
+    }
+
+    public void KitapÖdünçVer(string oturumAnahtari, int kitapId, int uyeId)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId)) throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        var kitap = _kitaplar.FirstOrDefault(k => k.Id == kitapId);
+        if (kitap == null || kitap.StokAdedi <= 0) throw new Exception("Kitap stokta yok.");
+
+        var uye = _uyeler.FirstOrDefault(u => u.Id == uyeId);
+        if (uye == null) throw new Exception("Üye bulunamadı.");
+
+        var kayit = new OduuncKaydi
+        {
+            Id = _odunucKaydlari.Count + 1,
+            KitapId = kitapId,
+            UyeId = uyeId,
+            OdunucAlindiTarihi = DateTime.Now,
+            IadeEdildi = false
+        };
+        _odunucKaydlari.Add(kayit);
+
+        kitap.StokAdedi--;
+    }
+
+    public void KitapİadeAl(string oturumAnahtari, int kayitId)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId)) throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        var kayit = _odunucKaydlari.FirstOrDefault(k => k.Id == kayitId);
+        if (kayit == null || kayit.IadeEdildi) throw new Exception("Bu kayıt için iade işlemi yapılamadı.");
+
+        var kitap = _kitaplar.FirstOrDefault(k => k.Id == kayit.KitapId);
+        if (kitap == null) throw new Exception("Kitap bulunamadı.");
+
+        kayit.IadeEdildi = true;
+        kitap.StokAdedi++;
+    }
+}
+```
+```sql
+CREATE TABLE Kitap (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Baslik NVARCHAR(200) NOT NULL,
+    Yazar NVARCHAR(200) NOT NULL,
+    YayinYili INT NOT NULL,
+    StokAdedi INT NOT NULL
+);
+
+CREATE TABLE Uye (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    AdSoyad NVARCHAR(200) NOT NULL,
+    TcKimlikNo NVARCHAR(200) NOT NULL,
+    KayitTarihi DATETIME2 NOT NULL DEFAULT GETDATE()
+);
+
+CREATE TABLE Kullanici (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KullaniciAdi NVARCHAR(200) NOT NULL,
+    SifreHash NVARCHAR(256) NOT NULL,
+    SifreSalt NVARCHAR(256) NOT NULL
+);
+
+CREATE TABLE OduuncKaydi (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KitapId INT NOT NULL,
+    UyeId INT NOT NULL,
+    OdunucAlindiTarihi DATETIME2 NOT NULL DEFAULT GETDATE(),
+    IadeEdildi BIT NOT NULL DEFAULT 0,
+    FOREIGN KEY (KitapId) REFERENCES Kitap(Id),
+    FOREIGN KEY (UyeId) REFERENCES Uye(Id)
+);
+```
+""";
+        // ELLE düzeltilmiş hedef (model çıktısı DEĞİL): #10 deneme 3 kodundan giriş/oturum/Kullanici çıkarıldı, UyeEkle eklendi.
+        internal const string LibraryRun10FixHandWritten = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kitap
+{
+    public int Id { get; set; }
+    public string Baslik { get; set; }
+    public string Yazar { get; set; }
+    public int YayinYili { get; set; }
+    public int StokAdedi { get; set; }
+}
+
+public class Uye
+{
+    public int Id { get; set; }
+    public string AdSoyad { get; set; }
+    public string TcKimlikNo { get; set; }
+    public DateTime KayitTarihi { get; set; }
+}
+
+public class OduuncKaydi
+{
+    public int Id { get; set; }
+    public int KitapId { get; set; }
+    public int UyeId { get; set; }
+    public DateTime OdunucAlindiTarihi { get; set; }
+    public bool IadeEdildi { get; set; }
+}
+
+public class KütüphaneSistemi
+{
+    private readonly List<Kitap> _kitaplar = new();
+    private readonly List<Uye> _uyeler = new();
+    private readonly List<OduuncKaydi> _odunucKaydlari = new();
+
+    public void KitapEkle(string baslik, string yazar, int yayinYili, int stokAdedi)
+    {
+        if (stokAdedi <= 0) throw new ArgumentException("Stok adedi 0'dan büyük olmalıdır.");
+        
+        var kitap = new Kitap
+        {
+            Id = _kitaplar.Count + 1,
+            Baslik = baslik,
+            Yazar = yazar,
+            YayinYili = yayinYili,
+            StokAdedi = stokAdedi
+        };
+        _kitaplar.Add(kitap);
+    }
+
+    public List<Kitap> KitapListele(string? yazarFiltresi = null, string? baslikFiltresi = null)
+    {
+        var liste = _kitaplar.ToList();
+        if (!string.IsNullOrEmpty(yazarFiltresi))
+            liste = liste.Where(k => k.Yazar.Contains(yazarFiltresi)).ToList();
+        if (!string.IsNullOrEmpty(baslikFiltresi))
+            liste = liste.Where(k => k.Baslik.Contains(baslikFiltresi)).ToList();
+        return liste;
+    }
+
+    public void UyeEkle(string adSoyad, string tcKimlikNo)
+    {
+        if (string.IsNullOrWhiteSpace(adSoyad)) throw new ArgumentException("Ad soyad boş olamaz.");
+        _uyeler.Add(new Uye { Id = _uyeler.Count + 1, AdSoyad = adSoyad, TcKimlikNo = tcKimlikNo, KayitTarihi = DateTime.Now });
+    }
+
+    public void KitapÖdünçVer(int kitapId, int uyeId)
+    {
+        var kitap = _kitaplar.FirstOrDefault(k => k.Id == kitapId);
+        if (kitap == null || kitap.StokAdedi <= 0) throw new Exception("Kitap stokta yok.");
+
+        var uye = _uyeler.FirstOrDefault(u => u.Id == uyeId);
+        if (uye == null) throw new Exception("Üye bulunamadı.");
+
+        var kayit = new OduuncKaydi
+        {
+            Id = _odunucKaydlari.Count + 1,
+            KitapId = kitapId,
+            UyeId = uyeId,
+            OdunucAlindiTarihi = DateTime.Now,
+            IadeEdildi = false
+        };
+        _odunucKaydlari.Add(kayit);
+
+        kitap.StokAdedi--;
+    }
+
+    public void KitapİadeAl(int kayitId)
+    {
+        var kayit = _odunucKaydlari.FirstOrDefault(k => k.Id == kayitId);
+        if (kayit == null || kayit.IadeEdildi) throw new Exception("Bu kayıt için iade işlemi yapılamadı.");
+
+        var kitap = _kitaplar.FirstOrDefault(k => k.Id == kayit.KitapId);
+        if (kitap == null) throw new Exception("Kitap bulunamadı.");
+
+        kayit.IadeEdildi = true;
+        kitap.StokAdedi++;
+    }
+}
+```
+```sql
+CREATE TABLE Kitap (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Baslik NVARCHAR(200) NOT NULL,
+    Yazar NVARCHAR(200) NOT NULL,
+    YayinYili INT NOT NULL,
+    StokAdedi INT NOT NULL
+);
+
+CREATE TABLE Uye (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    AdSoyad NVARCHAR(200) NOT NULL,
+    TcKimlikNo NVARCHAR(200) NOT NULL,
+    KayitTarihi DATETIME2 NOT NULL DEFAULT GETDATE()
+);
+
+CREATE TABLE OduuncKaydi (
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    KitapId INT NOT NULL,
+    UyeId INT NOT NULL,
+    OdunucAlindiTarihi DATETIME2 NOT NULL DEFAULT GETDATE(),
+    IadeEdildi BIT NOT NULL DEFAULT 0,
+    FOREIGN KEY (KitapId) REFERENCES Kitap(Id),
+    FOREIGN KEY (UyeId) REFERENCES Uye(Id)
+);
+```
+""";
+    
+        // ---- Gerçek çalıştırma #11: kütüphane görevi (çekirdek dee909f7; foreman_20261223_015714.log, AYNEN) ----
+        // Foreman/Planner giriş içermiyordu; Developer yine sahte GirisYap yazdı (parola doğrulanmıyor, e-posta önekiyle eşleşen her üyeye oturum). Reviewer FAIL doğru.
+        internal const string Run11Attempt3Developer = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kitap
+{
+    public int Id { get; set; }
+    public string Baslik { get; set; } = string.Empty;
+    public string Yazar { get; set; } = string.Empty;
+    public bool Durum { get; set; }
+    public int BaskiSayisi { get; set; }
+}
+
+public class Uye
+{
+    public int Id { get; set; }
+    public string Ad { get; set; } = string.Empty;
+    public string Soyad { get; set; } = string.Empty;
+    public DateTime Tarih { get; set; }
+    public decimal Bakiye { get; set; }
+}
+
+public class OduuncAlin
+{
+    public int Id { get; set; }
+    public int KitapId { get; set; }
+    public int UyeId { get; set; }
+    public DateTime Tarih { get; set; }
+}
+
+public class IadeTarihi
+{
+    public int Id { get; set; }
+    public int OduuncAlinId { get; set; }
+    public bool GeriAlindi { get; set; }
+    public DateTime Tarih { get; set; }
+}
+
+public class KitapHizmetleri
+{
+    private readonly List<Kitap> _kitaplar = new();
+    private readonly List<Uye> _uyeler = new();
+    private readonly List<OduuncAlin> _oduuncAlanlar = new();
+    private readonly List<IadeTarihi> _iadeTarihleri = new();
+    private readonly Dictionary<string, int> _oturumlar = new();
+
+    public void KitapEkle(Kitap kitap)
+    {
+        if (kitap.BaskiSayisi <= 0) throw new ArgumentException("Baskı sayısı sıfır veya negatif olamaz.");
+        
+        kitap.Id = _kitaplar.Count + 1;
+        _kitaplar.Add(kitap);
+    }
+
+    public List<Kitap> KitapListele()
+    {
+        return _kitaplar.ToList();
+    }
+
+    public string KayitYap(string ad, string soyad)
+    {
+        var yeniUye = new Uye();
+        yeniUye.Ad = ad;
+        yeniUye.Soyad = soyad;
+        yeniUye.Tarih = DateTime.Now;
+        yeniUye.Bakiye = 0;
+        
+        yeniUye.Id = _uyeler.Count + 1;
+        _uyeler.Add(yeniUye);
+
+        return $"Kullanıcı kaydedildi. ID: {yeniUye.Id}";
+    }
+
+    public string GirisYap(string eposta, string sifre)
+    {
+        if (_uyeler.Count == 0) throw new InvalidOperationException("Kullanıcı kaydı yok.");
+        
+        var kullanici = _uyeler.FirstOrDefault(u => u.Ad.Contains(eposta.Split('@')[0])); 
+        if (kullanici == null) return null;
+
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(sifre, salt, 100000, HashAlgorithmName.SHA256, 32);
+        string sifreHash = Convert.ToBase64String(hash);
+        string sifreSalt = Convert.ToBase64String(salt);
+
+        kullanici.Soyad += ":" + sifreHash; 
+        
+        string anahtar = Guid.NewGuid().ToString();
+        _oturumlar[anahtar] = kullanici.Id;
+        return anahtar;
+    }
+
+    public string KitapOduuncVer(string oturumAnahtari, int kitapId, int uyeId)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId)) throw new UnauthorizedAccessException("Geçersiz oturum.");
+        
+        var hedefUye = _uyeler.FirstOrDefault(u => u.Id == uyeId);
+        if (hedefUye == null) throw new InvalidOperationException("Hedef üye bulunamadı.");
+
+        var kitap = _kitaplar.FirstOrDefault(k => k.Id == kitapId);
+        if (kitap == null) throw new InvalidOperationException("Kitap bulunamadı.");
+
+        int mevcutOduuncuSayisi = _oduuncAlanlar.Count(a => a.KitapId == kitapId);
+        if (kitap.BaskiSayisi <= mevcutOduuncuSayisi) throw new InvalidOperationException("Baskı sınırlaması aşıldı.");
+
+        kitap.Durum = mevcutOduuncuSayisi == 0;
+
+        var yeniKayit = new OduuncAlin();
+        yeniKayit.Id = _oduuncAlanlar.Count + 1;
+        yeniKayit.KitapId = kitapId;
+        yeniKayit.UyeId = uyeId;
+        yeniKayit.Tarih = DateTime.Now;
+        
+        _oduuncAlanlar.Add(yeniKayit);
+
+        var iadeKaydi = new IadeTarihi();
+        iadeKaydi.Id = _iadeTarihleri.Count + 1;
+        iadeKaydi.OduuncAlinId = yeniKayit.Id;
+        iadeKaydi.GeriAlindi = false;
+        iadeKaydi.Tarih = DateTime.Now;
+        
+        _iadeTarihleri.Add(iadeKaydi);
+
+        return $"Kitap ödünç verildi. OduuncAlin ID: {yeniKayit.Id}";
+    }
+
+    public string KitapIadeAl(string oturumAnahtari, int iadeId)
+    {
+        if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId)) throw new UnauthorizedAccessException("Geçersiz oturum.");
+
+        var iadeKaydi = _iadeTarihleri.FirstOrDefault(i => i.Id == iadeId);
+        if (iadeKaydi == null) throw new InvalidOperationException("İade kaydı bulunamadı.");
+
+        if (iadeKaydi.GeriAlindi) throw new InvalidOperationException("Kitap zaten iade edilmiş.");
+
+        var oduuncAlin = _oduuncAlanlar.FirstOrDefault(o => o.Id == iadeKaydi.OduuncAlinId);
+        if (oduuncAlin == null) throw new InvalidOperationException("Ödünç kaydı bulunamadı.");
+
+        var kitap = _kitaplar.FirstOrDefault(k => k.Id == oduuncAlin.KitapId);
+        if (kitap == null) throw new InvalidOperationException("Kitap bulunamadı.");
+
+        kitap.Durum = true;
+
+        iadeKaydi.GeriAlindi = true;
+        return $"Kitap iade edildi.";
+    }
+}
+```
+```sql
+CREATE TABLE Kitap (
+    Id INT,
+    Baslik NVARCHAR(200),
+    Yazar NVARCHAR(200),
+    Durum BIT,
+    BaskiSayisi INT
+);
+
+CREATE TABLE Uye (
+    Id INT,
+    Ad NVARCHAR(200),
+    Soyad NVARCHAR(200),
+    Tarih DATETIME2,
+    Bakiye DECIMAL(18,2)
+);
+
+CREATE TABLE OduuncAlin (
+    Id INT,
+    KitapId INT,
+    UyeId INT,
+    Tarih DATETIME2
+);
+
+CREATE TABLE IadeTarihi (
+    Id INT,
+    OduuncAlinId INT,
+    GeriAlindi BIT,
+    Tarih DATETIME2
+);
+```
+""";
+        internal const string Run11Attempt3Security = """
+[SAST ONAYI: Kural tabanlı taramada HİÇBİR ZAFİYET BULUNMADI. Kod temel güvenlik kurallarını geçmiştir.]
+[CWE-611] KitapHizmetleri - CVSS 7.8 - Yetkilendirme hatası (IDOR: `KitapOduuncVer` ve `KitapIadeAl` metodları `uyeId` parametresi ile doğrudan veri okuyor, kullanıcı kendi ID'sini değiştirebilir).
+[CWE-327] KitapHizmetleri - CVSS 6.5 - Zayıf kriptografi (Şifre hash'leme işlemi sırasında salt ve hash verileri `Soyad` alanına düz metin olarak ekleniyor, bu da şifreyi doğrudan ortaya çıkarıyor).
+[CWE-209] KitapHizmetleri - CVSS 5.3 - Zayıf kriptografi (Şifre hash'leme işlemi sırasında salt ve hash verileri `Soyad` alanına düz metin olarak ekleniyor, bu da şifreyi doğrudan ortaya çıkarıyor).
+[CWE-798] KitapHizmetleri - CVSS 5.3 - Zayıf kriptografi (Şifre hash'leme işlemi sırasında salt ve hash verileri `Soyad` alanına düz metin olarak ekleniyor, bu da şifreyi doğrudan ortaya çıkarıyor).
+Düzeltme: Şifre doğrulama mantığı tamamen yeniden yazılmalı; salt/hash veritabanına veya nesnelere kaydedilmemeli. IDOR önlemek için `uyeId` parametresi yerine oturumdan alınan kullanıcı kimliği ile karşılaştırma yapılmalı.
+""";
+        // ELLE düzeltilmiş hedef (model çıktısı DEĞİL): #11 deneme 3 kodundan GirisYap, _oturumlar, oturumAnahtari parametreleri ve TryGetValue satırları silindi.
+        internal const string LibraryRun11FixHandWritten = """
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+public class Kitap
+{
+    public int Id { get; set; }
+    public string Baslik { get; set; } = string.Empty;
+    public string Yazar { get; set; } = string.Empty;
+    public bool Durum { get; set; }
+    public int BaskiSayisi { get; set; }
+}
+
+public class Uye
+{
+    public int Id { get; set; }
+    public string Ad { get; set; } = string.Empty;
+    public string Soyad { get; set; } = string.Empty;
+    public DateTime Tarih { get; set; }
+    public decimal Bakiye { get; set; }
+}
+
+public class OduuncAlin
+{
+    public int Id { get; set; }
+    public int KitapId { get; set; }
+    public int UyeId { get; set; }
+    public DateTime Tarih { get; set; }
+}
+
+public class IadeTarihi
+{
+    public int Id { get; set; }
+    public int OduuncAlinId { get; set; }
+    public bool GeriAlindi { get; set; }
+    public DateTime Tarih { get; set; }
+}
+
+public class KitapHizmetleri
+{
+    private readonly List<Kitap> _kitaplar = new();
+    private readonly List<Uye> _uyeler = new();
+    private readonly List<OduuncAlin> _oduuncAlanlar = new();
+    private readonly List<IadeTarihi> _iadeTarihleri = new();
+
+    public void KitapEkle(Kitap kitap)
+    {
+        if (kitap.BaskiSayisi <= 0) throw new ArgumentException("Baskı sayısı sıfır veya negatif olamaz.");
+        
+        kitap.Id = _kitaplar.Count + 1;
+        _kitaplar.Add(kitap);
+    }
+
+    public List<Kitap> KitapListele()
+    {
+        return _kitaplar.ToList();
+    }
+
+    public string KayitYap(string ad, string soyad)
+    {
+        var yeniUye = new Uye();
+        yeniUye.Ad = ad;
+        yeniUye.Soyad = soyad;
+        yeniUye.Tarih = DateTime.Now;
+        yeniUye.Bakiye = 0;
+        
+        yeniUye.Id = _uyeler.Count + 1;
+        _uyeler.Add(yeniUye);
+
+        return $"Kullanıcı kaydedildi. ID: {yeniUye.Id}";
+    }
+
+    public string KitapOduuncVer(int kitapId, int uyeId)
+    {
+var hedefUye = _uyeler.FirstOrDefault(u => u.Id == uyeId);
+        if (hedefUye == null) throw new InvalidOperationException("Hedef üye bulunamadı.");
+
+        var kitap = _kitaplar.FirstOrDefault(k => k.Id == kitapId);
+        if (kitap == null) throw new InvalidOperationException("Kitap bulunamadı.");
+
+        int mevcutOduuncuSayisi = _oduuncAlanlar.Count(a => a.KitapId == kitapId);
+        if (kitap.BaskiSayisi <= mevcutOduuncuSayisi) throw new InvalidOperationException("Baskı sınırlaması aşıldı.");
+
+        kitap.Durum = mevcutOduuncuSayisi == 0;
+
+        var yeniKayit = new OduuncAlin();
+        yeniKayit.Id = _oduuncAlanlar.Count + 1;
+        yeniKayit.KitapId = kitapId;
+        yeniKayit.UyeId = uyeId;
+        yeniKayit.Tarih = DateTime.Now;
+        
+        _oduuncAlanlar.Add(yeniKayit);
+
+        var iadeKaydi = new IadeTarihi();
+        iadeKaydi.Id = _iadeTarihleri.Count + 1;
+        iadeKaydi.OduuncAlinId = yeniKayit.Id;
+        iadeKaydi.GeriAlindi = false;
+        iadeKaydi.Tarih = DateTime.Now;
+        
+        _iadeTarihleri.Add(iadeKaydi);
+
+        return $"Kitap ödünç verildi. OduuncAlin ID: {yeniKayit.Id}";
+    }
+
+    public string KitapIadeAl(int iadeId)
+    {
+var iadeKaydi = _iadeTarihleri.FirstOrDefault(i => i.Id == iadeId);
+        if (iadeKaydi == null) throw new InvalidOperationException("İade kaydı bulunamadı.");
+
+        if (iadeKaydi.GeriAlindi) throw new InvalidOperationException("Kitap zaten iade edilmiş.");
+
+        var oduuncAlin = _oduuncAlanlar.FirstOrDefault(o => o.Id == iadeKaydi.OduuncAlinId);
+        if (oduuncAlin == null) throw new InvalidOperationException("Ödünç kaydı bulunamadı.");
+
+        var kitap = _kitaplar.FirstOrDefault(k => k.Id == oduuncAlin.KitapId);
+        if (kitap == null) throw new InvalidOperationException("Kitap bulunamadı.");
+
+        kitap.Durum = true;
+
+        iadeKaydi.GeriAlindi = true;
+        return $"Kitap iade edildi.";
+    }
+}
+```
+```sql
+CREATE TABLE Kitap (
+    Id INT,
+    Baslik NVARCHAR(200),
+    Yazar NVARCHAR(200),
+    Durum BIT,
+    BaskiSayisi INT
+);
+
+CREATE TABLE Uye (
+    Id INT,
+    Ad NVARCHAR(200),
+    Soyad NVARCHAR(200),
+    Tarih DATETIME2,
+    Bakiye DECIMAL(18,2)
+);
+
+CREATE TABLE OduuncAlin (
+    Id INT,
+    KitapId INT,
+    UyeId INT,
+    Tarih DATETIME2
+);
+
+CREATE TABLE IadeTarihi (
+    Id INT,
+    OduuncAlinId INT,
+    GeriAlindi BIT,
+    Tarih DATETIME2
+);
+```
+""";
     }
 }

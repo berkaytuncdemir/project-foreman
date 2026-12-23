@@ -1430,7 +1430,7 @@ namespace ForemanTests
                 Eq(2, dev.Calls, "Developer iki kez çağrılır");
                 string in2 = dev.Inputs[1];
                 True(in2.StartsWith("[EKSİK KOD BLOĞU]\n" + srWarnSql), "uyarı: " + in2.Substring(0, Math.Min(160, in2.Length)));
-                True(in2.EndsWith("[ÖZGÜN GÖREV VE PLAN]\n[KULLANICI GÖREVİ]\ngörev\n\n[PLAN]\nplan"), "özgün görev/plan eklenir");
+                True(in2.EndsWith("[ÖZGÜN GÖREV VE PLAN]\n[KULLANICI GÖREVİ]\ngörev\n\n[PLAN]\nplan" + ScopeGuard.NoLoginDirective), "özgün görev/plan (+ giriş istemeyen görevde [KAPSAM] talimatı) eklenir");
                 Eq(GateStatus.Pass, p.FinalDecision.Status, "nihai karar: " + string.Join(" | ", p.FinalDecision.Reasons));
                 Eq(string.Empty, p.AbortReason, "erken sonlandırma yok");
                 Eq(1, sec.Calls, "Security yalnızca 2. denemede");
@@ -1912,14 +1912,14 @@ namespace ForemanTests
                 True(f.Contains("Kullanıcı: Id int, Ad string, Email string, SifreHash string") && f.Contains("Bakiye: Id int") && f.Contains("İşlemKaydı: Id int"), "diğer varlıklar korunur");
                 True(f.Contains("4. Para transferi işleminde bakiye tutarlılığını kontrol et") && f.Contains("5. İşlem kayıtlarını") && !f.Contains("6."), "görevler yeniden numaralandı");
                 True(f.Contains("NOT: Kullanıcı görevinde istenmediği için plandan çıkarıldı: Rol yönetimi"), "Developer'a not");
-                Eq(RealModelFixtures.Run4Planner, ScopeGuard.FilterPlan("Rol yönetimli dijital cüzdan", RealModelFixtures.Run4Planner), "görev rol isterse plan AYNEN");
+                Eq(RealModelFixtures.Run4Planner, ScopeGuard.FilterPlan("Rol yönetimli, kullanıcı girişli dijital cüzdan", RealModelFixtures.Run4Planner), "görev rol isterse plan AYNEN");
                 string fieldOnly = "VERİ SÖZLEŞMESİ: Kullanici: Id int, Ad string, RolId int\nGÖREVLER: 1. Kayıt yap.";
-                True(!ScopeGuard.FilterPlan("Kayıt sistemi", fieldOnly).Contains("RolId"), "RolId alanı çıkar");
-                Eq("VERİ SÖZLEŞMESİ: Kullanici: Id int\nGÖREVLER: 1. Kayıt yap.", ScopeGuard.FilterPlan("Kayıt sistemi", "VERİ SÖZLEŞMESİ: Kullanici: Id int\nGÖREVLER: 1. Kayıt yap."), "değişiklik yoksa metin aynen");
+                True(!ScopeGuard.FilterPlan("Kullanıcı kayıt sistemi", fieldOnly).Contains("RolId"), "RolId alanı çıkar");
+                Eq("VERİ SÖZLEŞMESİ: Kullanici: Id int\nGÖREVLER: 1. Kayıt yap.", ScopeGuard.FilterPlan("Kullanıcı kayıt sistemi", "VERİ SÖZLEŞMESİ: Kullanici: Id int\nGÖREVLER: 1. Kayıt yap."), "değişiklik yoksa metin aynen");
                 string paren = "VERİ SÖZLEŞMESİ:\n- Kullanici(Id, KullaniciAdi, SifreHash, RolId)\n- Hesap(Id, KullaniciId, Bakiye)\n- Rol(Id, Ad)\nGÖREVLER:\n1. Havale\n2. Rol atama";
                 Eq("VERİ SÖZLEŞMESİ: Kullanici(Id, KullaniciAdi, SifreHash); Hesap(Id, KullaniciId, Bakiye)\nGÖREVLER: 1. Havale\n" +
                    "NOT: Kullanıcı görevinde istenmediği için plandan çıkarıldı: Rol yönetimi. Bunlar için sınıf, metot, alan veya tablo yazma.",
-                   ScopeGuard.FilterPlan("Banka sistemi", paren), "madde/parantez biçimi: yalnızca Rol çıkar, diğer varlıklar birleşmez");
+                   ScopeGuard.FilterPlan("Kullanıcı girişli banka sistemi", paren), "madde/parantez biçimi: yalnızca Rol çıkar, diğer varlıklar birleşmez");
                 Eq("Banka giriş", ScopeGuard.ExtractUserTask("[KULLANICI GÖREVİ]\nBanka giriş\n\n[FOREMAN ANALİZİ]\nALAN: x"), "görev metni ayrıştırılır");
             });
             T("SF-3: GERÇEK Security raporu #4 (deneme 1): kodda çalıştırılan SQL yokken CWE-89 ve kapsam dışı CWE-209 düşer; Giris anahtar döndürmediği için yetkilendirme KANITLANAMAZ → CWE-285 ve kimlik doğrulama satırı Reviewer'a gider", () =>
@@ -2290,6 +2290,55 @@ namespace ForemanTests
                 PipelineResult p = QualityPipeline.RunQualityLoopAsync(dev, new FakeAgent("[SAST ONAYI] temiz"), new FakeAgent("KARAR: PASS"), "[KULLANICI GÖREVİ]\nx\n\n[PLAN]\ny", 2).GetAwaiter().GetResult();
                 Eq(2, p.AttemptsUsed, "2. denemeye geçti");
                 Eq(GateStatus.Pass, p.FinalDecision.Status, string.Join(" | ", p.FinalDecision.Reasons));
+            });
+
+            // ---- Çalıştırma #10 (23.12.2026, çekirdek 3f3112cc): kütüphane görevi, istenmeyen giriş ve doldurulmayan listeler ----
+            T("SF-26: GERÇEK #10 (kütüphane, görevde giriş YOK): Foreman'ın eklediği 'Kullanıcı' ve 'Yetkisiz ödünç alma engelleme' süzülür; Planner'da Kullanici varlığı çıkar, istenen 4 işlem KALIR ('Yetkili Kullanıcı tarafından' geçen ödünç verme maddesi silinmez), NOT satırı 'Kullanıcı girişi' der; cüzdan görevinde giriş/kullanıcı süzülmez", () =>
+            {
+                string f = ScopeGuard.FilterForeman(RealModelFixtures.Run10Task, RealModelFixtures.Run10Foreman);
+                True(!f.Contains("Kullanıcı") && !f.Contains("Yetkisiz") && f.Contains("Üye") && f.Contains("ÖdünçKaydı") && f.Contains("kitap stok tutarlılığı") && f.Contains("KitapİadeAl"), f);
+                string p = ScopeGuard.FilterPlan(RealModelFixtures.Run10Task, RealModelFixtures.Run10Planner);
+                True(!p.Contains("Kullanici:") && !p.Contains("SifreHash") && p.Contains("Üye: Id int"), "varlık: " + p);
+                True(p.Contains("1. KitapEkle") && p.Contains("2. KitapListele") && p.Contains("3. KitapÖdünçVer") && p.Contains("4. KitapİadeAl"), "4 işlem kalır: " + p);
+                True(p.Contains("NOT:") && p.Contains("Kullanıcı girişi"), "NOT: " + p);
+                Eq(RealModelFixtures.Run5Planner, ScopeGuard.FilterPlan(RealModelFixtures.Run4Task, RealModelFixtures.Run5Planner), "cüzdan planı değişmez");
+                Eq(0, ScopeGuard.DisallowedGroups(RealModelFixtures.Run4Task).Count(g => g.Name == "Kullanıcı girişi"), "cüzdan görevinde giriş izinli");
+            });
+            T("SF-27: GERÇEK #10 deneme 3 kodu: BV301 (_uyeler, _kullanicilar) → 4. deneme olsaydı girdide [KAPSAM DIŞI KOD] (Kullanici, GirisYap) + 'ekleme metodu kapsam dışı DEĞİLDİR' ipucu; Developer prompt'unda LİSTE KURALI; elle düzeltilmiş hedef derlenir, BV301 yok, SAST temiz, yetki iddiası kapsam dışı düşer", () =>
+            {
+                BuildValidationResult b = BuildValidator.Validate(RealModelFixtures.Run10Attempt3Developer);
+                True(b.Errors.Count(e => e.Code == "BV301") == 2, "iki BV301");
+                var rec = new AttemptRecord { Attempt = 1, DeveloperOutput = RealModelFixtures.Run10Attempt3Developer, BuildValidation = b };
+                string ctx = QualityPipeline.BuildRetryContext(rec, "[KULLANICI GÖREVİ]\n" + RealModelFixtures.Run10Task + "\n\n[PLAN]\nx");
+                True(ctx.Contains(QualityPipeline.UnrequestedScopePrefix) && ctx.Contains("Kullanici (sınıf)") && ctx.Contains("GirisYap (metot)"), "kapsam: " + ctx.Substring(0, Math.Min(600, ctx.Length)));
+                True(QualityPipeline.BuildErrorHints(b).Contains(QualityPipeline.NeverPopulatedHint) && QualityPipeline.NeverPopulatedHint.Contains("kapsam dışı DEĞİLDİR"), "ipucu");
+                True(rawPrompt("DeveloperAgent").Contains("LİSTE KURALI"), "prompt");
+                string fix = RealModelFixtures.LibraryRun10FixHandWritten;
+                Eq(BuildValidationStatus.Passed, BuildValidator.Validate(fix).Status, string.Join(" | ", BuildValidator.Validate(fix).Errors.Select(e => e.Code + " " + e.Message)));
+                True(StaticVulnerabilityScanner.Scan(fix).Completed && StaticVulnerabilityScanner.Scan(fix).BlockingFindings.Count() == 0, "SAST");
+                var r = SecurityFindingFilter.Apply("[SAST ONAYI] temiz\n[CWE-284] KütüphaneSistemi - CVSS 7.5 - KitapÖdünçVer yetkilendirme kontrolü yapmıyor.", fix, null, RealModelFixtures.Run10Task);
+                True(!r.Text.Contains("[CWE-284]") && r.Text.Contains(SecurityFindingFilter.NoFindingLine), r.Text);
+            });
+
+            T("SF-28: GERÇEK #11 (kütüphane): görev giriş istemiyorsa 1. denemeden itibaren Developer'a [KAPSAM] giriş yazma talimatı gider (cüzdanda gitmez); sahte GirisYap'lı kodda 2. denemeye 'girişi düzelt' DEĞİL somut silme listesi gider; elle düzeltilmiş girişsiz kodda gerçek Security'nin IDOR satırı kapsam dışı düşer → PASS", () =>
+            {
+                True(ScopeGuard.LoginOutOfScope(RealModelFixtures.Run10Task) && !ScopeGuard.LoginOutOfScope(RealModelFixtures.Run4Task), "kapsam tespiti");
+                string input = "[KULLANICI GÖREVİ]\n" + RealModelFixtures.Run10Task + "\n\n[PLAN]\nVERİ SÖZLEŞMESİ: Kitap; Uye; OduuncAlin; IadeTarihi";
+                var dev = new FakeAgent(RealModelFixtures.Run11Attempt3Developer, RealModelFixtures.LibraryRun11FixHandWritten);
+                var sec = new FakeAgent(RealModelFixtures.Run11Attempt3Security, RealModelFixtures.Run11Attempt3Security);
+                var rev = new FakeAgent("FAIL", "KARAR: PASS");
+                PipelineResult p = QualityPipeline.RunQualityLoopAsync(dev, sec, rev, input, 3, buildValidator: BuildValidator.Validate).GetAwaiter().GetResult();
+                True(dev.Inputs[0].EndsWith(ScopeGuard.NoLoginDirective), "1. deneme talimatı");
+                True(dev.Inputs[1].Contains(QualityPipeline.RemoveLoginAction) && !dev.Inputs[1].Contains(QualityPipeline.AuthCheckPrefix) &&
+                     dev.Inputs[1].Contains("GirisYap (metot)"), "2. deneme: sil, düzeltme");
+                True(rev.Inputs[0].Contains("[CWE-611]"), "sahte girişli kodda IDOR satırı Reviewer'a gider (doğru FAIL)");
+                Eq(GateStatus.Pass, p.FinalDecision.Status, string.Join(" | ", p.FinalDecision.Reasons));
+                True(rev.Inputs[1].Contains(SecurityFindingFilter.NoFindingLine) && !rev.Inputs[1].Contains("[CWE-"), "girişsiz kod: " + rev.Inputs[1]);
+                True(StaticVulnerabilityScanner.Scan(RealModelFixtures.LibraryRun11FixHandWritten).BlockingFindings.Count() == 0, "SAST");
+
+                var wdev = new FakeAgent(RealModelFixtures.WalletRun6AuthFixHandWritten);
+                QualityPipeline.RunQualityLoopAsync(wdev, new FakeAgent("[SAST ONAYI] temiz"), new FakeAgent("KARAR: PASS"), "[KULLANICI GÖREVİ]\n" + RealModelFixtures.Run4Task + "\n\n[PLAN]\nx", 3, buildValidator: BuildValidator.Validate).GetAwaiter().GetResult();
+                True(!wdev.Inputs[0].Contains("[KAPSAM] Kullanıcı görevi giriş"), "cüzdanda talimat yok");
             });
 
             // ---- Koşum ----

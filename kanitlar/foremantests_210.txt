@@ -205,5 +205,8 @@
 [GEÇTİ] SF-21: çit onarımı sınırları: dengeli çıktıya dokunmaz; sondaki kapanmamış bloğu kapatır; satır içi ``` olan metinde dengelenemezse değiştirmez
 [GEÇTİ] SF-22: GERÇEK #8: deneme 1 BV301 '_oturumlar' → 2. denemeye OTURUM ipucu gider (genel 'kayıt metodu' ipucu değil); deneme 2 çit onarımıyla Security/Reviewer'a ulaşır, gerçek #6 Security raporu kanıtla süzülür → PASS ve SQL dahil dosyalar yazılır; denetimde çit onarımı notu
 [GEÇTİ] SF-23: doğrulayıcısız eski yolda bile kapanmamış çit + eksik SQL son deneme değilse döngüyü BİTİRMEZ; eksik blok uyarısıyla sonraki denemeye geçilir
+[GEÇTİ] SF-26: GERÇEK #10 (kütüphane, görevde giriş YOK): Foreman'ın eklediği 'Kullanıcı' ve 'Yetkisiz ödünç alma engelleme' süzülür; Planner'da Kullanici varlığı çıkar, istenen 4 işlem KALIR ('Yetkili Kullanıcı tarafından' geçen ödünç verme maddesi silinmez), NOT satırı 'Kullanıcı girişi' der; cüzdan görevinde giriş/kullanıcı süzülmez
+[GEÇTİ] SF-27: GERÇEK #10 deneme 3 kodu: BV301 (_uyeler, _kullanicilar) → 4. deneme olsaydı girdide [KAPSAM DIŞI KOD] (Kullanici, GirisYap) + 'ekleme metodu kapsam dışı DEĞİLDİR' ipucu; Developer prompt'unda LİSTE KURALI; elle düzeltilmiş hedef derlenir, BV301 yok, SAST temiz, yetki iddiası kapsam dışı düşer
+[GEÇTİ] SF-28: GERÇEK #11 (kütüphane): görev giriş istemiyorsa 1. denemeden itibaren Developer'a [KAPSAM] giriş yazma talimatı gider (cüzdanda gitmez); sahte GirisYap'lı kodda 2. denemeye 'girişi düzelt' DEĞİL somut silme listesi gider; elle düzeltilmiş girişsiz kodda gerçek Security'nin IDOR satırı kapsam dışı düşer → PASS
 
-Toplam: 207 | Geçen: 207 | Kalan: 0
+Toplam: 210 | Geçen: 210 | Kalan: 0

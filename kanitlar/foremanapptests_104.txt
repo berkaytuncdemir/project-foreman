@@ -1,9 +1,9 @@
 ForemanAppTests — depo: /home/claude/fw
-Test çıktı kökü: /tmp/ForemanAppTests/run-20261222221927-b3edf74c
-  [seçildi] %TEMP%: /tmp/ForemanAppTests/run-20261222221927-b3edf74c
+Test çıktı kökü: /tmp/ForemanAppTests/run-20261222230143-1e1ce608
+  [seçildi] %TEMP%: /tmp/ForemanAppTests/run-20261222230143-1e1ce608
 
 [GEÇTİ] ENV-0: test çıktı kökü üretimdeki çıktı klasörü kuralını geçiyor (proje/çözüm klasörlerinin dışında, yazılabilir)
-[GEÇTİ] V-1: App, A paketi + BuildValidator çekirdeğine bağlı (gömülü Program.cs SHA-256 = 3f3112cc…)
+[GEÇTİ] V-1: App, A paketi + BuildValidator çekirdeğine bağlı (gömülü Program.cs SHA-256 = d0089917…)
 [GEÇTİ] V-2: gömülü kaynak, diskteki ../ProjectForeman/Program.cs ile bayt bayt aynı (derlenen çekirdek ile gösterilen sürüm aynı)
 [GEÇTİ] V-3: Ayarlar ekranında gösterilen salt okunur değerler çekirdekteki sabitlerle aynı
 [GEÇTİ] V-4: çekirdek derlemesi (ProjectForeman.dll) mevcut ForemanTests projesinin derlediği kaynağın aynısından üretilir (ProjectReference yolu)
@@ -109,4 +109,4 @@ Test çıktı kökü: /tmp/ForemanAppTests/run-20261222221927-b3edf74c
 [GEÇTİ] Z-1: test çalıştırması depo klasörlerine Generated_* veya denetim raporu bırakmadı
 
 Toplam: 104 | Geçen: 104 | Kalan: 0
-Test çıktı kökü silindi: /tmp/ForemanAppTests/run-20261222221927-b3edf74c
+Test çıktı kökü silindi: /tmp/ForemanAppTests/run-20261222230143-1e1ce608

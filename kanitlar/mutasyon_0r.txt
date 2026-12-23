@@ -1,0 +1,3 @@
+AJ girişsiz talimat yok: YAKALANDI -> ['SR-1', 'SF-28']
+AK çelişen yetki düzeltmesi geri: YAKALANDI -> ['SF-28']
+AL silme listesi yok: YAKALANDI -> ['SF-28']

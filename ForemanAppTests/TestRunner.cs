@@ -189,7 +189,7 @@ namespace ForemanAppTests
 
         private static void VersionTests()
         {
-            T("V-1: App, A paketi + BuildValidator çekirdeğine bağlı (gömülü Program.cs SHA-256 = 3f3112cc…)", () =>
+            T("V-1: App, A paketi + BuildValidator çekirdeğine bağlı (gömülü Program.cs SHA-256 = d0089917…)", () =>
             {
                 Eq(CoreInfo.ExpectedProgramSha256, CoreInfo.ProgramSha256, "çekirdek hash");
                 True(CoreInfo.IsExpectedVersion, "IsExpectedVersion");
@@ -426,7 +426,7 @@ namespace ForemanAppTests
                 Eq("LM Studio · llama-3.2-3b-instruct", ShellPresenter.Connection(ok).Text, "metin");
                 Eq(ConnectionState.Connected, ShellPresenter.Connection(ok).State, "bağlı");
                 CoreVersionViewModel v = ShellPresenter.CoreVersion();
-                True(v.IsExpected && v.Label.StartsWith("A paketi + BuildValidator (3f3112cc"), "sürüm etiketi: " + v.Label);
+                True(v.IsExpected && v.Label.StartsWith("A paketi + BuildValidator (d0089917"), "sürüm etiketi: " + v.Label);
             });
             T("P-8: LmStudioProbe — sahte sunucuya karşı model listesini okur; kapalı porta karşı ulaşılamıyor döner (model çağrısı yapmaz)", () =>
             {

@@ -1,0 +1,3 @@
+AG giriş grubu yok: YAKALANDI -> ['SF-26', 'SF-27']
+AH istenen madde de silinir: YAKALANDI -> ['SF-26']
+AI GÜVENLİK süzülmez: YAKALANDI -> ['SF-26']

@@ -124,7 +124,22 @@ namespace ProjectForeman
             new FeatureGroup("Bildirim", B + @"(bildirim\p{L}*|notification\p{L}*)" + E),
             new FeatureGroup("Raporlama", B + @"(rapor\p{L}*|report\p{L}*)" + E),
             new FeatureGroup("Anahtar saklama", B + @"(anahtar\s*[cç]ift\p{L}*|özel\s*anahtar\p{L}*|private\s*key\p{L}*|key\s*pair\p{L}*|anahtar\s*kasa\p{L}*)" + E),
+            // Gerçek günlük #10 (kütüphane): görevde giriş yokken Foreman 'Kullanıcı' ve 'Yetkisiz ödünç alma' ekledi; Developer doldurulamayan
+            // _kullanicilar/_oturumlar ve bozuk bir GirisYap yazdı, üç deneme BV301 ile bitti.
+            new FeatureGroup(LoginGroupName, B + @"(kullanıcı\p{L}*|kullanici\p{L}*|giriş\p{L}*|giris\p{L}*|login\p{L}*|oturum\p{L}*|şifre\p{L}*|sifre\p{L}*|parola\p{L}*|yetki\p{L}*|user\p{L}*|password\p{L}*|session\p{L}*)" + E),
         };
+
+        // Görev maddesi istenen bir işlemi de anlatıyorsa (ör. "KitapÖdünçVer: Yetkili Kullanıcı tarafından …") madde SİLİNMEZ; NOT satırı yeter.
+        private static readonly HashSet<string> CommonStems = new HashSet<string>(StringComparer.Ordinal)
+        { "siste", "sınıf", "sinif", "şema", "şemas", "semas", "oluşt", "olust", "basit", "yapan", "işlem", "islem", "kodu", "tablo", "creat", "table", "metod", "metot", "veril", "kayıt", "kayit" };
+
+        private static bool SharesRequestedWord(string item, string userTask)
+        {
+            static IEnumerable<string> Stems(string t) => Regex.Matches(Words(t), @"\p{L}{4,}", RegexOptions.None, SecurityPolicy.RegexTimeout)
+                .Select(m => m.Value.Length > 5 ? m.Value.Substring(0, 5) : m.Value).Where(x => !CommonStems.Contains(x));
+            var task = new HashSet<string>(Stems(userTask), StringComparer.Ordinal);
+            return Stems(item).Any(task.Contains);
+        }
 
         private static readonly System.Globalization.CultureInfo Tr = new System.Globalization.CultureInfo("tr-TR");
 
@@ -135,6 +150,18 @@ namespace ProjectForeman
             string split = Regex.Replace(text, @"(?<=[\p{Ll}\p{N}])(?=\p{Lu})", " ", RegexOptions.None, SecurityPolicy.RegexTimeout);
             split = split.Replace('_', ' ');
             return split.ToLower(Tr);
+        }
+
+        public const string LoginGroupName = "Kullanıcı girişi";
+
+        public const string NoLoginDirective =
+            "\n\n[KAPSAM] Kullanıcı görevi giriş/kullanıcı hesabı İSTEMİYOR: GirisYap, şifre/parola, Kullanici sınıfı, oturum tablosu (_oturumlar) " +
+            "ve metotlarda oturumAnahtari parametresi YAZMA. Metotlar doğrudan iş parametrelerini alır (ör. KitapOduncVer(int kitapId, int uyeId)).";
+
+        /// <summary>Görev giriş istemiyorsa (Kullanıcı girişi grubu izinli değilse) true.</summary>
+        public static bool LoginOutOfScope(string? userTask)
+        {
+            return userTask != null && DisallowedGroups(userTask).Any(g => g.Name == LoginGroupName);
         }
 
         /// <summary>Kullanıcı görevinde geçmeyen (dolayısıyla izin verilmeyen) özellik grupları.</summary>
@@ -184,7 +211,8 @@ namespace ProjectForeman
                 string? label = ForemanLabels.FirstOrDefault(l => line.StartsWith(l + ":", StringComparison.OrdinalIgnoreCase));
                 if (label == null) continue;
                 anyLabel = true;
-                if (label.StartsWith("VARLIK", StringComparison.Ordinal) || label.StartsWith("İŞLEM", StringComparison.Ordinal) || label.StartsWith("ISLEM", StringComparison.Ordinal))
+                if (label.StartsWith("VARLIK", StringComparison.Ordinal) || label.StartsWith("İŞLEM", StringComparison.Ordinal) || label.StartsWith("ISLEM", StringComparison.Ordinal) ||
+                    label.StartsWith("GÜVENLİK", StringComparison.Ordinal) || label.StartsWith("GUVENLIK", StringComparison.Ordinal))
                 {
                     string body = line.Substring(label.Length + 1);
                     List<string> items = body.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
@@ -267,7 +295,8 @@ namespace ProjectForeman
                 foreach (string t in tasks)
                 {
                     FeatureGroup? g = Match(t, disallowed);
-                    if (g != null) { removed.Add(g.Name); continue; }
+                    if (g != null && !SharesRequestedWord(t, userTask)) { removed.Add(g.Name); continue; }
+                    if (g != null) removed.Add(g.Name);
                     keptTasks.Add(t);
                 }
 
@@ -418,14 +447,14 @@ namespace ProjectForeman
         // Görevde kimlik doğrulama/kullanıcı kavramı yoksa (ör. "kütüphane kitap listesi") yetkilendirme iddiası kapsam dışıdır:
         // kanıtlanması imkânsız bir iddia her görevi sonsuza dek FAIL ettirirdi.
         private static readonly Regex AuthInTask = new Regex(
-            @"(?i)giri[sş]|login|oturum|session|yetki|kimlik|şifre|sifre|parola|password|kullanıcı|kullanici|user|üye|uye|müşteri|musteri|hesab|hesap|admin|rol\b|register|kayıt|kayit|cüzdan|cuzdan|wallet|banka|bank|para\b|ödeme|odeme|payment|transfer|bakiye|balance",
+            @"(?i)giri[sş]|login|oturum|session|yetki|kimlik|şifre|sifre|parola|password|kullanıcı|kullanici|user|müşteri|musteri|hesab|hesap|admin|rol\b|register|cüzdan|cuzdan|wallet|banka|bank|para\b|ödeme|odeme|payment|transfer|bakiye|balance",
             RegexOptions.CultureInvariant, SecurityPolicy.RegexTimeout);
 
         public static Result Apply(string report, string developerOutput, ScanResult? scan, string? userTask = null)
         {
             string codeForScope = CodeFenceParser.Parse(developerOutput ?? string.Empty).JoinKind("csharp");
             bool authOutOfScope = userTask != null && !AuthInTask.IsMatch(userTask) && !CodeProofs.HasLoginMethod(codeForScope) &&
-                                  !Regex.IsMatch(codeForScope, @"(?i)sifre|şifre|parola|password|oturum|session|bakiye|balance", RegexOptions.None, SecurityPolicy.RegexTimeout);
+                                  !Regex.IsMatch(codeForScope, @"(?i)sifre|şifre|parola|password|oturum|session", RegexOptions.None, SecurityPolicy.RegexTimeout);
             var r = new Result { Text = report ?? string.Empty };
             if (string.IsNullOrWhiteSpace(report)) return r;
             string code = CodeFenceParser.Parse(developerOutput ?? string.Empty).JoinKind("csharp");
@@ -1206,6 +1235,8 @@ namespace ProjectForeman
             "AD KURALI: Değişken adlarını kısa ve ASCII yaz (ör. gonderen, alici, hesap); tanımladığın adı her kullanımda harfi harfine aynı yaz.\n" +
             "YARIM KOD YASAĞI: İçi boş, yalnızca yorum içeren veya hiçbir şeyi engellemeyen/değiştirmeyen metot yazma. Görevde ve planda " +
             "olmayan özellik için sınıf, metot, alan veya tablo ekleme. Kod içine uzun açıklama yorumları yazma.\n" +
+            "LİSTE KURALI: Okuduğun her List<T> için o listeye kayıt ekleyen bir public metot olsun (ör. üyeye ödünç veriliyorsa UyeEkle). " +
+            "Listeyi dolduran ekleme metodu kapsam dışı sayılmaz. Görev giriş/kullanıcı istemiyorsa Kullanici sınıfı, GirisYap ve oturum yazma.\n" +
             "2) Çağırdığın her metot ve sınıf bu kodda tanımlı olsun. Constructor çağrıları, tanımladığın parametrelerle " +
             "birebir uyumlu olsun. Gerekli using satırlarını ekle.\n" +
             "3) Sözleşmedeki her varlık için bir sınıf yaz: public int Id { get; set; } ve diğer alanlar { get; set; } özelliği olarak.\n" +
@@ -4754,6 +4785,13 @@ namespace ProjectForeman
             Func<string, ScanResult> scan = scanner ?? StaticVulnerabilityScanner.Scan;
 
             var result = new PipelineResult { AttemptLimit = maxAttempts };
+            // Gerçek günlük #11 (kütüphane): Foreman/Planner'dan giriş süzülmüş olsa da Developer oturum şablonunu görüp sahte bir GirisYap yazdı.
+            // Görev giriş istemiyorsa bu, 1. denemeden itibaren açıkça söylenir (yeniden denemelerdeki [ÖZGÜN GÖREV VE PLAN] dahil).
+            if (ScopeGuard.LoginOutOfScope(ScopeGuard.ExtractUserTask(plannerTasks)) && !plannerTasks.Contains("[KAPSAM] Kullanıcı görevi giriş", StringComparison.Ordinal))
+            {
+                plannerTasks += ScopeGuard.NoLoginDirective;
+            }
+
             string developerInput = plannerTasks;
             int attempt = 1;
 
@@ -5135,8 +5173,9 @@ namespace ProjectForeman
             "[İPUCU] Kodun birden fazla kopyası birleşti (yinelenen sınıf/üye veya dosya ortasında using). Tüm C# kodunu TEK ```csharp " +
             "bloğunda yaz; using satırları en üstte, her sınıf bir kez. Program sınıfı, Main veya örnek kullanım yazma; hafızayı kopyalama.";
         internal const string NeverPopulatedHint =
-            "[İPUCU] BV301: Okunan ama hiç doldurulmayan koleksiyonu, kaydın oluştuğu metotta Add ile doldur (ör. kayıt metodunda yeni kullanıcı için " +
-            "bakiyesi 0 olan hesap/bakiye kaydını ekle). Bu satırı silme; eksik Add çağrısını ekle.";
+            "[İPUCU] BV301: Okunan ama hiç doldurulmayan koleksiyon için iki yol var: (1) Görevin işlemi bu kayda ihtiyaç duyuyorsa onu dolduran " +
+            "bir public ekleme metodu yaz veya kaydın oluştuğu metotta Add çağır (ör. üyeye ödünç verme için UyeEkle; kayıt metodunda bakiyesi 0 olan hesap). " +
+            "Bu ekleme metodu kapsam dışı DEĞİLDİR. (2) Koleksiyon [KAPSAM DIŞI KOD] listesindeyse onu ve onu kullanan tüm kodu sil.";
         internal const string SessionNeverStoredHint =
             "[İPUCU] BV301 (oturum): Oturum tablosu hiç doldurulmuyor, bu yüzden hiçbir oturum geçerli olamaz. GirisYap içinde parola doğrulandıktan sonra " +
             "string anahtar = Guid.NewGuid().ToString(); _oturumlar[anahtar] = kullanici.Id; return anahtar; yaz. Açıklama yorumu yazma.";
@@ -5172,6 +5211,9 @@ namespace ProjectForeman
             "if (!_oturumlar.TryGetValue(oturumAnahtari, out int kullaniciId)) throw new UnauthorizedAccessException(\"Geçersiz oturum.\"); olsun; " +
             "işlemi yapan kullanıcı olarak yalnızca kullaniciId kullanılsın.";
         internal const string UnrequestedScopePrefix = "[KAPSAM DIŞI KOD] Kullanıcı görevi bunları istemiyor ama kodunda var: ";
+        internal const string RemoveLoginAction =
+            "Giriş için somut silme listesi: GirisYap metodunu, _oturumlar alanını, şifre/parola kodunu, her metottaki string oturumAnahtari parametresini " +
+            "ve if (!_oturumlar.TryGetValue(oturumAnahtari, …)) satırlarını sil. Giriş metodunu düzeltmeye çalışma; görev giriş istemiyor.";
         internal const string UnrequestedScopeAction =
             "Bunları, ilgili alanları (ör. RolId) ve SQL tablolarını TAMAMEN SİL; yerine başka bir sınıf veya metot ekleme. " +
             "Bu silme, [DAR DÜZELTME]'nin 'yapıyı koru' kuralının istisnasıdır.";
@@ -5254,7 +5296,8 @@ namespace ProjectForeman
             // Deterministik yetki denetimi: kodda giriş metodu varken oturum kanıtı kurulamıyorsa somut neden + şablon gider.
             // Gerçek günlük #6: Security bulgusu belirsizdi ("e-posta ile eşleşir"); model 2. denemede tek bir sözcük değiştirdi.
             string csCode = CodeFenceParser.Parse(record.DeveloperOutput).JoinKind("csharp");
-            if (record.BuildValidation != null && record.BuildValidation.Status == BuildValidationStatus.Passed &&
+            bool loginOutOfScope = ScopeGuard.LoginOutOfScope(ScopeGuard.ExtractUserTask(originalTaskInput));
+            if (!loginOutOfScope && record.BuildValidation != null && record.BuildValidation.Status == BuildValidationStatus.Passed &&
                 CodeProofs.HasLoginMethod(csCode) && !CodeProofs.AuthProof(csCode, out string authDetail))
             {
                 sb.Append("\n\n").Append(AuthCheckPrefix).Append(authDetail).Append(". ").Append(AuthCheckAction);
@@ -5267,6 +5310,7 @@ namespace ProjectForeman
                 if (extra.Count > 0)
                 {
                     sb.Append("\n\n").Append(UnrequestedScopePrefix).Append(string.Join(", ", extra)).Append(". ").Append(UnrequestedScopeAction);
+                    if (loginOutOfScope && CodeProofs.HasLoginMethod(csCode)) sb.Append(" ").Append(RemoveLoginAction);
                 }
             }
 
